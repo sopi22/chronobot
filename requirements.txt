@@ -16,9 +16,9 @@ flask==3.1.3
 # system tzdata that zoneinfo (chrono_engine/dst.py) needs, but Vercel's
 # Python function runtime doesn't ship it, so ZoneInfo("Asia/Manila") etc.
 # would fail there without this explicit fallback data source.
-tzdata
+tzdata==2026.3
 
 # BSD-3-Clause. Permissive, MIT-compatible. Already an indirect dependency
 # of python-telegram-bot (its HTTP client), declared directly here because
 # reminders.py also calls it explicitly, to talk to Upstash Redis's REST API.
-httpx
+httpx==0.28.1
