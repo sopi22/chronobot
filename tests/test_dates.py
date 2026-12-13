@@ -174,8 +174,12 @@ class TestRefusals:
     def test_two_dates(self):
         assert _date("June 2 and June 3").reason == "two dates"
 
+    def test_yesterday(self):
+        assert _date("yesterday").reason == "past"
+
     def test_too_far(self):
         assert _date("in 200 years").reason == "too far"
+        assert _date("in 999999 days").reason == "too far"
         assert _date("3000-01-01").reason == "too far"
 
     def test_wrong_day_name(self):

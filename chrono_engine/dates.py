@@ -151,7 +151,7 @@ _WD_LONG = (
     r"|saturday|sunday"
 )
 _WD_ANY = _WD_LONG + r"|sat|sun"
-_NUM = r"(?P<n>\d{1,4}|" + "|".join(_NUMBER_WORDS) + r")"
+_NUM = r"(?P<n>\d{1,6}|" + "|".join(_NUMBER_WORDS) + r")"
 _UNIT = r"(?P<unit>day|week|month|year)s?"
 # A number that is part of a date must not touch other digits, dots,
 # slashes or colons: this keeps clock times like "13.54" or "1548H" out.
@@ -178,7 +178,7 @@ _DAY_MONTH_RE = re.compile(
 _IN_RE = re.compile(rf"\bin\s+{_NUM}\s+{_UNIT}\b", re.IGNORECASE)
 _FROM_RE = re.compile(rf"\b{_NUM}\s+{_UNIT}\s+from\s+(?:now|today)\b", re.IGNORECASE)
 _DAY_AFTER_RE = re.compile(r"\b(?:the\s+)?day\s+after\s+tomorrow\b", re.IGNORECASE)
-_TODAY_RE = re.compile(r"\b(?P<word>today|tomorrow)\b", re.IGNORECASE)
+_TODAY_RE = re.compile(r"\b(?P<word>today|tomorrow|yesterday)\b", re.IGNORECASE)
 _NEXT_UNIT_RE = re.compile(r"\bnext\s+(?P<unit>week|month|year)\b", re.IGNORECASE)
 _WEEKDAY_RE = re.compile(rf"\b(?:(?P<mod>this|next|on)\s+)?(?P<wd>{_WD_LONG})\b\.?", re.IGNORECASE)
 _SHORT_WEEKEND_RE = re.compile(r"\b(?P<mod>this|next|on)\s+(?P<wd>sat|sun)\b\.?", re.IGNORECASE)
@@ -314,7 +314,10 @@ def _day_after_tomorrow(m: re.Match, today: date) -> ParsedDate:
 
 
 def _today_word(m: re.Match, today: date) -> ParsedDate:
-    return _ok(today if m.group("word").lower() == "today" else today + timedelta(days=1))
+    word = m.group("word").lower()
+    if word == "yesterday":
+        return _refuse(_PAST, "past")
+    return _ok(today if word == "today" else today + timedelta(days=1))
 
 
 def _next_unit(m: re.Match, today: date) -> ParsedDate:
