@@ -413,7 +413,7 @@ call mom at 154 | ASK: am/pm
 1354pm | REFUSE: bad time
 hello | REFUSE: bad time
 25:00 | REFUSE: bad time
-call May 5pm | REFUSE: bad time
+call May 5pm | 2026-12-14 17:00
 
 # 11. Around the end of the year.
 2026-12-31 at 2359 x | 2026-12-31 23:59
@@ -644,14 +644,12 @@ exam 14. Dezember 2026 at 0900 | ASK: unclear date
 exam 14 Oktober at 0900 | ASK: unclear date
 exam 14 Juni 2027 at 0900 | ASK: unclear date
 exam 14 Mai at 0900 | ASK: unclear date
-exam fourteen december at 0900 | ASK: unclear date
 exam in december at 0900 | ASK: unclear date
 exam fourteenth at 0900 | ASK: unclear date
-exam 14th at 0900 | ASK: unclear date
 exam 14 Xyz 2026 at 0900 | ASK: unclear date
 exam the 14th of Dez at 0900 | ASK: unclear date
 exam '26 at 0900 | ASK: unclear date
-my 2nd exam at 9am | ASK: unclear date
+exam 14th of the month at 0900 | ASK: unclear date
 # Number dates where day and month are unclear still ask.
 exam 05/06 at 0900 | ASK: day/month order
 exam 5/6/2027 at 0900 | ASK: day/month order
@@ -666,6 +664,110 @@ the 5 kids at 5pm | 2026-12-13 17:00
 say hi to June at 5pm | 2026-12-13 17:00
 I may be late, call at 5pm | 2026-12-13 17:00
 @now 2026-12-14 10:00
+
+# 16. Fixes from December 2026.
+# Old phrases from 25 Oct 2026, without 'at'. Morning: they set (or ask am/pm). Night: refused, already passed.
+@now 2026-10-25 09:00
+call mom 3:48 today | ASK: am/pm
+call mom 3:48 pm today | 2026-10-25 15:48
+call mom 1548H today | 2026-10-25 15:48
+call mom 1609H today | 2026-10-25 16:09
+call mom 4:10 pm today | 2026-10-25 16:10
+call mom at 3:48 pm today | 2026-10-25 15:48
+call mom at 1548H today | 2026-10-25 15:48
+@now 2026-10-25 23:04
+call mom 3:48 today | REFUSE: past
+call mom 3:48 pm today | REFUSE: past
+call mom 1548H today | REFUSE: past
+call mom 1609H today | REFUSE: past
+call mom 4:10 pm today | REFUSE: past
+call mom at 3:48 pm today | REFUSE: past
+call mom at 1548H today | REFUSE: past
+# A passed time with no date still moves to tomorrow.
+call mom 3:48 pm | 2026-10-26 15:48
+call mom at 1548H | 2026-10-26 15:48
+1548H call mom | 2026-10-26 15:48
+call mom 4:10 pm | 2026-10-26 16:10
+@now 2026-12-14 10:00
+# Time at the end without 'at'.
+dentist 13:00 | 2026-12-14 13:00
+call May 5pm | 2026-12-14 17:00
+dentist 1548H | 2026-12-14 15:48
+dentist 1300 LT | 2026-12-14 13:00
+dentist half past two pm | 2026-12-14 14:30
+dentist noon | 2026-12-14 12:00
+call mom, 13.54 | 2026-12-14 13:54
+call mom 3:48 | ASK: am/pm
+call mom 154 | REFUSE: bad time
+call mom at 154 | ASK: am/pm
+pay 1500 | REFUSE: bad time
+buy 2 eggs | REFUSE: bad time
+pay 1500 at 5pm | 2026-12-14 17:00
+call 3:48 mom | ASK: am/pm
+call mom 13:00 about the trip | 2026-12-14 13:00
+# am/pm questions give ready lines (the runner sends each one back).
+154 | ASK: am/pm
+call mom at 154 | ASK: am/pm
+5 take meds | ASK: am/pm
+take meds at 9 | ASK: am/pm
+half past two call mom | ASK: am/pm
+quarter to five call mom | ASK: am/pm
+# Digit ordinals in plain text are ordinary words. 'the 14th' is still a date.
+my 2nd exam at 9am | 2026-12-15 09:00
+my 3rd try at 5pm | 2026-12-14 17:00
+exam 14th at 0900 | 2026-12-15 09:00
+the 21st birthday party at 5pm | 2026-12-21 17:00
+on the 1st floor at 9am | ASK: next month
+exam the 20th at 0900 | 2026-12-20 09:00
+exam on the 20th at 0900 | 2026-12-20 09:00
+exam 14th of December at 1700 | 2026-12-14 17:00
+exam 14th of the month at 0900 | ASK: unclear date
+# A period right after a date word: morning 09:00, afternoon 13:00, evening 18:00, night/tonight 20:00.
+call mom tomorrow morning | ASK: exact time
+tomorrow morning call mom | ASK: exact time
+call mom tomorrow afternoon | ASK: exact time
+call mom tomorrow evening | ASK: exact time
+call mom tomorrow night | ASK: exact time
+call mom Friday morning | ASK: exact time
+gym June 2, 2028 morning | ASK: exact time
+call mom tomorrow, morning | ASK: exact time
+dentist 2028-06-02 afternoon | ASK: exact time
+call mom tomorrow morning at 7am | 2026-12-15 07:00
+tomorrow night 2100 call mom | 2026-12-15 21:00
+call mom tomorrow morning at 7 | ASK: am/pm
+# Day words next to a month: one to thirty-one.
+exam fourteen December at 1700 | 2026-12-14 17:00
+exam December fourteen at 1700 | 2026-12-14 17:00
+exam twenty-one December 0900 | 2026-12-21 09:00
+exam December twenty one 0900 | 2026-12-21 09:00
+exam thirty-one December 2026 at 0900 | 2026-12-31 09:00
+exam one January 2027 at 0900 | 2027-01-01 09:00
+exam January the one 2027 at 0900 | 2027-01-01 09:00
+exam ten of June 2027 at 0900 | 2027-06-10 09:00
+exam thirty February 2027 at 0900 | REFUSE: no such date
+exam fourteen dec at 1700 | 2026-12-14 17:00
+no one may enter at 5pm | 2026-12-14 17:00
+exam fourteen at 0900 | 2026-12-15 09:00
+# A number before the date stays in the text.
+2 pills June 2 2028 at 0900 | 2028-06-02 09:00
+2 pills June 2 at 0900 | ASK: next year
+take 3 pills on 2028-06-02 at 0800 | 2028-06-02 08:00
+# Sentences that used to be unit tests.
+1354 | 2026-12-14 13:54
+call mom AT 1pm | 2026-12-14 13:00
+10:24am remind me to call Sophie | 2026-12-14 10:24
+154 remind me to call mom | ASK: am/pm
+half past two pm call mom | 2026-12-14 14:30
+how are you doing | REFUSE: bad time
+remind me to check my notes on 10:15 pm | 2026-12-14 22:15
+put the report on my desk at 5pm | 2026-12-14 17:00
+7am TOMORROW | 2026-12-15 07:00
+3:48 pm today | 2026-12-14 15:48
+3:48pm TODAY | 2026-12-14 15:48
+wake me up at 7am tomorrow | 2026-12-15 07:00
+tomorrow at 7am wake up | 2026-12-15 07:00
+25:00 | REFUSE: bad time
+1354pm | REFUSE: bad time
 
 # 14. Empty and very long messages (the limit is 500 characters).
  | REFUSE: empty
