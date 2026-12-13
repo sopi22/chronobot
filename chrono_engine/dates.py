@@ -1,0 +1,414 @@
+"""Deterministic date reader: finds one date in a message, never a guess.
+
+Same spirit as parser.py, but for the day instead of the clock time. It
+takes `today` as a parameter (the caller passes today's date in the user's
+time zone), so the same text always gives the same answer in tests.
+
+What it reads:
+  - exact dates: "2028.06.02", "2028-06-02", "June 2, 2028", "2 June 2028",
+    "Jun 2", "June 2nd", "2nd of June", "2/6/2028", "02/06"
+  - relative dates: "today", "tomorrow", "day after tomorrow", "in 3 days",
+    "4 days from now", "3 weeks from today", "in a week", "next week",
+    "next month", "next year"
+  - day names: "Monday", "this Friday", "next Monday", "Mon", "Fri"
+
+Rules I decided (the tests in tests/examples.txt check every one):
+  - "Monday" (or "on Monday"): the next Monday after today. Said on a
+    Monday it asks: today, or the Monday a week later?
+  - "this Monday": the coming Monday, and today counts.
+  - "next Monday": people mean two different things, so it asks: the
+    coming Monday, or the one a week after? Said on a Monday it can only
+    mean 7 days later, so it does not ask.
+  - "next week": asks between the Monday that starts next week and the
+    same weekday one week from today. "next month" asks between the 1st of
+    next month and the same day one month from today. "next year" asks
+    between 1 January and the same day one year from today. If the two
+    answers are the same day, there is nothing to ask.
+  - "in 1 month" from 31 January: February has no 31st, so it asks and
+    offers the last day of February. Same for "in 1 year" from 29 February.
+  - "June 2" with no year: this year. If June 2 has already passed this
+    year, it asks and offers next year.
+  - A 4-digit number from 2000 to 2099 right after a day and a month name
+    is the year ("2 June 2030"). Write "June 2 at 2030" for a clock time.
+  - "2/6/2028" or "02/06": when both numbers are 12 or under, it asks
+    which one is the day. "13/6" has only one reading.
+  - The short day names "sat" and "sun" are also everyday words, so they
+    only count after "on", "this" or "next".
+  - Dates more than 100 years ahead are refused.
+
+Standard library only, like the rest of chrono_engine.
+"""
+from __future__ import annotations
+
+import calendar
+import re
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from typing import NamedTuple
+
+from .canonical import Status
+
+MAX_YEARS_AHEAD = 100
+UNREADABLE = "I didn't get the date. Try 2028.06.02."
+
+_MONTH_NAMES = (
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
+_DAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+_NUMBER_WORDS = {
+    "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+    "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+}
+
+
+class DateChoice(NamedTuple):
+    """One concrete date offered back to the user when the bot asks."""
+
+    label: str
+    date: date
+
+
+@dataclass(frozen=True)
+class ParsedDate:
+    """Result for one date expression. Check `status` first.
+
+    NORMALIZED: `date` is the one answer.
+    CLARIFY:    ask the user; `candidates` holds the dates to offer.
+    REJECT:     `message` says what is wrong and what to send instead.
+    `reason` is a short tag (for example "day/month order"), used by the
+    example sentences in tests/examples.txt.
+    """
+
+    status: Status
+    date: date | None = None
+    candidates: tuple[DateChoice, ...] = field(default_factory=tuple)
+    message: str = ""
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class DateMatch:
+    """Where the date expression sits in the text, and what it means."""
+
+    start: int
+    end: int
+    parsed: ParsedDate
+
+
+def format_date(d: date) -> str:
+    """'Fri 2 Jun 2028'. Written by hand so it never depends on the computer's language setting."""
+    return f"{_DAY_NAMES[d.weekday()][:3]} {d.day} {_MONTH_NAMES[d.month - 1][:3]} {d.year}"
+
+
+def _long(d: date) -> str:
+    return f"{d.day} {_MONTH_NAMES[d.month - 1]} {d.year}"
+
+
+def _ok(d: date) -> ParsedDate:
+    return ParsedDate(Status.NORMALIZED, date=d)
+
+
+def _ask(message: str, reason: str, *choices: DateChoice) -> ParsedDate:
+    return ParsedDate(Status.CLARIFY, candidates=choices, message=message, reason=reason)
+
+
+def _refuse(message: str, reason: str) -> ParsedDate:
+    return ParsedDate(Status.REJECT, message=message, reason=reason)
+
+
+_TOO_FAR = _refuse(f"That date is too far away. I can set reminders up to {MAX_YEARS_AHEAD} years ahead.", "too far")
+_PAST = "That date has already passed. Send a date from today on."
+
+
+def _last_day(year: int, month: int) -> int:
+    return calendar.monthrange(year, month)[1]
+
+
+def _add_months(start: date, months: int) -> tuple[int, int]:
+    total = start.year * 12 + (start.month - 1) + months
+    return total // 12, total % 12 + 1
+
+
+def _no_such_date(day: int, month: int, year: int | None) -> ParsedDate:
+    name = _MONTH_NAMES[month - 1]
+    if year is None:
+        return _refuse(f"{day} {name} does not exist. Check the day.", "no such date")
+    message = f"{day} {name} {year} does not exist."
+    if month == 2 and day == 29:
+        message += f" {year} is not a leap year."
+    return _refuse(message + " Check the day.", "no such date")
+
+
+# ---- the patterns (compiled once, here) ----
+
+_MON = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
+    r"|sep(?:t(?:ember)?|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?"
+)
+_WD_LONG = (
+    r"mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?"
+    r"|saturday|sunday"
+)
+_WD_ANY = _WD_LONG + r"|sat|sun"
+_NUM = r"(?P<n>\d{1,4}|" + "|".join(_NUMBER_WORDS) + r")"
+_UNIT = r"(?P<unit>day|week|month|year)s?"
+# A number that is part of a date must not touch other digits, dots,
+# slashes or colons: this keeps clock times like "13.54" or "1548H" out.
+_START = r"(?<![\w./:-])"
+_END_NUM = r"(?![\w/:-]|\.\d)"
+_END = r"(?!\w|[:.]\d)"
+_WD_PREFIX = rf"(?:(?P<wd>{_WD_ANY})\b\.?,?\s+)?"
+_DAY = r"(?P<d>\d{1,2})(?:st|nd|rd|th)?"
+_YEAR = r"(?:,?\s+(?P<y>20\d{2}))?"
+
+_ISO_RE = re.compile(
+    rf"{_START}{_WD_PREFIX}(?P<y>\d{{4}})(?P<s>[./-])(?P<m>\d{{1,2}})(?P=s)(?P<d>\d{{1,2}}){_END_NUM}",
+    re.IGNORECASE,
+)
+_NUMERIC_YEAR_RE = re.compile(
+    rf"{_START}{_WD_PREFIX}(?P<a>\d{{1,2}})(?P<s>[./-])(?P<b>\d{{1,2}})(?P=s)(?P<y>\d{{4}}){_END_NUM}",
+    re.IGNORECASE,
+)
+_NUMERIC_RE = re.compile(rf"{_START}(?P<a>\d{{1,2}})/(?P<b>\d{{1,2}}){_END_NUM}")
+_MONTH_DAY_RE = re.compile(rf"\b{_WD_PREFIX}(?P<mon>{_MON})\s+{_DAY}{_YEAR}{_END}", re.IGNORECASE)
+_DAY_MONTH_RE = re.compile(
+    rf"{_START}{_WD_PREFIX}{_DAY}\s+(?:of\s+)?(?P<mon>{_MON}){_YEAR}{_END}", re.IGNORECASE
+)
+_IN_RE = re.compile(rf"\bin\s+{_NUM}\s+{_UNIT}\b", re.IGNORECASE)
+_FROM_RE = re.compile(rf"\b{_NUM}\s+{_UNIT}\s+from\s+(?:now|today)\b", re.IGNORECASE)
+_DAY_AFTER_RE = re.compile(r"\b(?:the\s+)?day\s+after\s+tomorrow\b", re.IGNORECASE)
+_TODAY_RE = re.compile(r"\b(?P<word>today|tomorrow)\b", re.IGNORECASE)
+_NEXT_UNIT_RE = re.compile(r"\bnext\s+(?P<unit>week|month|year)\b", re.IGNORECASE)
+_WEEKDAY_RE = re.compile(rf"\b(?:(?P<mod>this|next|on)\s+)?(?P<wd>{_WD_LONG})\b\.?", re.IGNORECASE)
+_SHORT_WEEKEND_RE = re.compile(r"\b(?P<mod>this|next|on)\s+(?P<wd>sat|sun)\b\.?", re.IGNORECASE)
+
+# Looks like a date, but none of the patterns above could read it.
+_DATE_LIKE_RE = re.compile(
+    rf"{_START}\d{{1,4}}[./-]\d{{1,2}}[./-]\d{{1,4}}"
+    rf"|\b{_MON}\s*\d(?!\d?\s*[ap]\.?m\b)"
+    rf"|{_START}\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?{_MON}",
+    re.IGNORECASE,
+)
+
+
+_MONTH_BY_PREFIX = {name[:3].lower(): i + 1 for i, name in enumerate(_MONTH_NAMES)}
+_WEEKDAY_BY_PREFIX = {name[:3].lower(): i for i, name in enumerate(_DAY_NAMES)}
+
+
+def _month_number(text: str) -> int:
+    return _MONTH_BY_PREFIX[text[:3].lower()]
+
+
+def _weekday_number(text: str) -> int:
+    return _WEEKDAY_BY_PREFIX[text[:3].lower()]
+
+
+def _number(text: str) -> int:
+    word = text.lower()
+    return _NUMBER_WORDS[word] if word in _NUMBER_WORDS else int(word)
+
+
+# ---- turning a match into a date ----
+
+def _exact(m: re.Match, today: date, day: int, month: int, year: int | None) -> ParsedDate:
+    """One day/month(/year) reading. Checks it exists, is not past, and
+    matches a day name if one was given."""
+    if not 1 <= month <= 12 or day < 1 or (year is not None and year < 1):
+        return _refuse(UNREADABLE, "unreadable date")
+    if year is not None:
+        if day > _last_day(year, month):
+            return _no_such_date(day, month, year)
+        result = date(year, month, day)
+        if result < today:
+            message = _PAST
+            if m.re in (_MONTH_DAY_RE, _DAY_MONTH_RE) and year % 100 < 60:
+                message += f" If {year} was a time, write it as {year // 100:02d}:{year % 100:02d}."
+            return _refuse(message, "past")
+    else:
+        if day > _last_day(2000, month):  # 2000 was a leap year, so 29 February passes here
+            return _no_such_date(day, month, None)
+        if day <= _last_day(today.year, month) and date(today.year, month, day) >= today:
+            result = date(today.year, month, day)
+        else:
+            later = next(y for y in range(today.year + 1, today.year + 9) if day <= _last_day(y, month))
+            result = date(later, month, day)
+            text = m.group(0).strip()
+            return _check_weekday(m, result, _ask(
+                f"'{text}' has already passed this year. Did you mean {format_date(result)}?",
+                "next year",
+                DateChoice("next year", result),
+            ))
+    return _check_weekday(m, result, _ok(result))
+
+
+def _check_weekday(m: re.Match, result: date, parsed: ParsedDate) -> ParsedDate:
+    named = m.groupdict().get("wd")
+    if named and _weekday_number(named) != result.weekday():
+        return _refuse(
+            f"{_long(result)} is a {_DAY_NAMES[result.weekday()]}, not a {_DAY_NAMES[_weekday_number(named)]}. "
+            "Check the date.",
+            "wrong day name",
+        )
+    return parsed
+
+
+def _iso(m: re.Match, today: date) -> ParsedDate:
+    return _exact(m, today, int(m.group("d")), int(m.group("m")), int(m.group("y")))
+
+
+def _month_name(m: re.Match, today: date) -> ParsedDate:
+    year = int(m.group("y")) if m.group("y") else None
+    return _exact(m, today, int(m.group("d")), _month_number(m.group("mon")), year)
+
+
+def _numeric(m: re.Match, today: date) -> ParsedDate:
+    """'2/6/2028' or '02/06': day first or month first? Ask when both work."""
+    a, b = int(m.group("a")), int(m.group("b"))
+    year = int(m.group("y")) if "y" in m.groupdict() else None
+    readings = [(a, b)] if a == b else [(a, b), (b, a)]  # (day, month)
+    results = [_exact(m, today, day, month, year) for day, month in readings if 1 <= month <= 12]
+    if not results:
+        return _refuse(UNREADABLE, "unreadable date")
+    usable = [r for r in results if r.status != Status.REJECT]
+    if not usable:
+        return results[0]
+    if len(usable) == 1:
+        return usable[0]
+    first, second = (r.date or r.candidates[0].date for r in usable)
+    return _ask(
+        f"'{m.group(0).strip()}' could be {_long(first)} or {_long(second)}.",
+        "day/month order",
+        DateChoice("day first", first),
+        DateChoice("month first", second),
+    )
+
+
+def _relative(m: re.Match, today: date) -> ParsedDate:
+    n = _number(m.group("n"))
+    unit = m.group("unit").lower()
+    limit = date(today.year + MAX_YEARS_AHEAD, 12, 31)
+    if unit in ("day", "week"):
+        days = n * (7 if unit == "week" else 1)
+        if days > (limit - today).days:
+            return _TOO_FAR
+        return _ok(today + timedelta(days=days))
+    months = n * (12 if unit == "year" else 1)
+    if months > MAX_YEARS_AHEAD * 12:
+        return _TOO_FAR
+    year, month = _add_months(today, months)
+    last = _last_day(year, month)
+    if today.day <= last:
+        return _ok(date(year, month, today.day))
+    closest = date(year, month, last)
+    return _ask(
+        f"'{m.group(0).strip()}' lands on {today.day} {_MONTH_NAMES[month - 1]} {year}, which does not exist. "
+        f"The closest is the last day of {_MONTH_NAMES[month - 1]}, {format_date(closest)}.",
+        "month end",
+        DateChoice("last day of the month", closest),
+    )
+
+
+def _day_after_tomorrow(m: re.Match, today: date) -> ParsedDate:
+    return _ok(today + timedelta(days=2))
+
+
+def _today_word(m: re.Match, today: date) -> ParsedDate:
+    return _ok(today if m.group("word").lower() == "today" else today + timedelta(days=1))
+
+
+def _next_unit(m: re.Match, today: date) -> ParsedDate:
+    unit = m.group("unit").lower()
+    if unit == "week":
+        start = today + timedelta(days=7 - today.weekday())
+        same = today + timedelta(days=7)
+    elif unit == "month":
+        year, month = _add_months(today, 1)
+        start = date(year, month, 1)
+        same = date(year, month, min(today.day, _last_day(year, month)))
+    else:
+        start = date(today.year + 1, 1, 1)
+        same = date(today.year + 1, today.month, min(today.day, _last_day(today.year + 1, today.month)))
+    if start == same:
+        return _ok(start)
+    return _ask(
+        f"'next {unit}' could be the start of next {unit}, {format_date(start)}, "
+        f"or one {unit} from today, {format_date(same)}.",
+        "start or same day",
+        DateChoice(f"start of next {unit}", start),
+        DateChoice(f"one {unit} from today", same),
+    )
+
+
+def _weekday(m: re.Match, today: date) -> ParsedDate:
+    target = _weekday_number(m.group("wd"))
+    mod = (m.group("mod") or "").lower()
+    ahead = (target - today.weekday()) % 7
+    coming = today + timedelta(days=ahead)
+    name = _DAY_NAMES[target]
+    if mod == "this":
+        return _ok(coming)
+    if mod == "next":
+        if ahead == 0:
+            return _ok(today + timedelta(days=7))
+        later = coming + timedelta(days=7)
+        return _ask(
+            f"'next {name}' could be the coming {name}, {format_date(coming)}, "
+            f"or the one after, {format_date(later)}.",
+            "which day",
+            DateChoice(f"coming {name}", coming),
+            DateChoice(f"{name} after that", later),
+        )
+    if ahead == 0:
+        later = today + timedelta(days=7)
+        return _ask(
+            f"'{name}' could be today or {format_date(later)}.",
+            "which day",
+            DateChoice("today", today),
+            DateChoice(f"next {name}", later),
+        )
+    return _ok(coming)
+
+
+_CATALOGUE = (
+    (_ISO_RE, _iso),
+    (_NUMERIC_YEAR_RE, _numeric),
+    (_NUMERIC_RE, _numeric),
+    (_MONTH_DAY_RE, _month_name),
+    (_DAY_MONTH_RE, _month_name),
+    (_IN_RE, _relative),
+    (_FROM_RE, _relative),
+    (_DAY_AFTER_RE, _day_after_tomorrow),
+    (_TODAY_RE, _today_word),
+    (_NEXT_UNIT_RE, _next_unit),
+    (_WEEKDAY_RE, _weekday),
+    (_SHORT_WEEKEND_RE, _weekday),
+)
+
+
+def find_date(text: str, today: date) -> DateMatch | None:
+    """Find the one date expression in `text`. The longest match wins (so
+    "day after tomorrow" beats "tomorrow"). Returns None when the text has
+    no date at all, and a REJECT match when it has two dates or something
+    that looks like a date but cannot be read."""
+    found = [(m, handler) for pattern, handler in _CATALOGUE for m in pattern.finditer(text)]
+    if not found:
+        like = _DATE_LIKE_RE.search(text)
+        if like is None:
+            return None
+        return DateMatch(like.start(), like.end(), _refuse(UNREADABLE, "unreadable date"))
+
+    best, handler = max(found, key=lambda pair: (pair[0].end() - pair[0].start(), -pair[0].start()))
+    if any(m.end() <= best.start() or m.start() >= best.end() for m, _ in found):
+        return DateMatch(
+            best.start(),
+            best.end(),
+            _refuse("I found more than one date. Send one date per reminder.", "two dates"),
+        )
+
+    parsed = handler(best, today)
+    limit = date(today.year + MAX_YEARS_AHEAD, 12, 31)
+    dates = [parsed.date] if parsed.date else [c.date for c in parsed.candidates]
+    if dates and max(dates) > limit:
+        parsed = _TOO_FAR
+    return DateMatch(best.start(), best.end(), parsed)
