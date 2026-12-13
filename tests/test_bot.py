@@ -197,3 +197,108 @@ class TestDateAndTimeTogether:
         assert plan.fire_at_utc.strftime("%Y-%m-%d %H:%M") == "2027-07-04 17:00"  # EDT, UTC-4
         plan = plan_reminder("call 2027-01-04 at 1300", ny, NOW)
         assert plan.fire_at_utc.strftime("%Y-%m-%d %H:%M") == "2027-01-04 18:00"  # EST, UTC-5
+
+
+def _ready_lines(plan):
+    return [line.strip()[2:] for line in plan.reply.splitlines() if line.strip().startswith("• ")]
+
+
+class TestAskWithReadyLines:
+    @pytest.mark.parametrize(
+        "text, reason, lines",
+        [
+            ("call mom 2/6/2028 at 1pm", "day/month order",
+             ["call mom 2028-06-02 at 1300", "call mom 2028-02-06 at 1300"]),
+            ("gym next Tuesday 0700", "which day", ["gym 2026-12-15 at 0700", "gym 2026-12-22 at 0700"]),
+            ("dentist 2028-06-02", "time", ["dentist 2028-06-02 at 0900"]),
+            ("dentist June 2 at 1300", "next year", ["dentist 2027-06-02 at 1300"]),
+            ("4 days from now after 1pm call mom", "exact time", ["call mom 2026-12-18 at 1300"]),
+            ("call mom tonight", "exact time", ["call mom 2026-12-14 at 2000"]),
+            ("call mom 2028-06-02 at 5", "am/pm", ["call mom 2028-06-02 at 0500", "call mom 2028-06-02 at 1700"]),
+        ],
+    )
+    def test_asks_and_offers_lines(self, text, reason, lines):
+        plan = plan_reminder(text, TZ, NOW)
+        assert plan.kind == "ask"
+        assert reason in plan.reasons
+        assert _ready_lines(plan) == lines
+        assert plan.fire_at_utc is None
+
+    def test_month_end(self):
+        jan31 = datetime(2027, 1, 31, 10, 0, tzinfo=ZoneInfo(TZ))
+        plan = plan_reminder("pay rent in 1 month at 0900", TZ, jan31)
+        assert plan.reasons == ("month end",)
+        assert _ready_lines(plan) == ["pay rent 2027-02-28 at 0900"]
+
+    def test_dst_gap_offers_the_time_that_exists(self):
+        plan = plan_reminder("x 2027-03-14 at 0230", "America/New_York", NOW)
+        assert plan.reasons == ("dst gap",)
+        assert _ready_lines(plan) == ["x 2027-03-14 at 0330"]
+
+    def test_dst_overlap_offers_both_in_utc(self):
+        plan = plan_reminder("x 2027-11-07 at 0130", "America/New_York", NOW)
+        assert plan.reasons == ("dst overlap",)
+        assert _ready_lines(plan) == ["x 2027-11-07 at 0530 UTC", "x 2027-11-07 at 0630 UTC"]
+
+    @pytest.mark.parametrize(
+        "text, tz",
+        [
+            ("call mom 2/6/2028 at 1pm", TZ),
+            ("call mom 02/06", TZ),
+            ("gym next Friday", TZ),
+            ("Monday standup at 5", TZ),
+            ("call mom next week", TZ),
+            ("call mom next month after 5", TZ),
+            ("call mom in the evening", TZ),
+            ("call mom after 9", TZ),
+            ("x 2027-03-14 at 0230", "America/New_York"),
+            ("x 2027-11-07 at 1:30", "America/New_York"),
+        ],
+    )
+    def test_every_offered_line_sets_a_reminder_when_sent_back(self, text, tz):
+        plan = plan_reminder(text, tz, NOW)
+        assert plan.kind == "ask"
+        lines = _ready_lines(plan)
+        assert lines
+        for line in lines:
+            again = plan_reminder(line, tz, NOW)
+            assert again.kind == "set", (line, again.reply)
+
+    def test_no_line_when_the_offered_time_already_passed(self):
+        plan = plan_reminder("call mom today", TZ, NOW)  # 09:00 is gone at 10:00
+        assert plan.kind == "ask"
+        assert _ready_lines(plan) == []
+        assert "later time" in plan.reply
+
+
+class TestRefuse:
+    @pytest.mark.parametrize(
+        "text, reason",
+        [
+            ("dentist February 30 at 9am", "no such date"),
+            ("dentist June 31 at 9am", "no such date"),
+            ("dentist February 29, 2027 at 9am", "no such date"),
+            ("dentist 2025-06-02 at 0900", "past"),
+            ("dentist 2026-12-14 at 0900", "past"),
+            ("dentist 2/6/28 at 0900", "unreadable date"),
+            ("dentist June 2 and June 3", "two dates"),
+            ("dentist in 200 years", "too far"),
+            ("dentist June 2 2028 at 25:00", "bad time"),
+            ("call mom after 25", "bad time"),
+            ("   ", "empty"),
+            ("x" * 501, "too long"),
+        ],
+    )
+    def test_refusals(self, text, reason):
+        plan = plan_reminder(text, TZ, NOW)
+        assert plan.kind == "refuse"
+        assert plan.reasons == (reason,)
+        assert plan.reply.startswith("❌ ")
+
+    def test_unreadable_date_hint(self):
+        assert plan_reminder("dentist 2/6/28", TZ, NOW).reply == "❌ I didn't get the date. Try 2028.06.02."
+
+    def test_500_characters_is_still_fine(self):
+        text = "x" * 484 + " call mom at 1pm"
+        assert len(text) == 500
+        assert plan_reminder(text, TZ, NOW).kind != "refuse"
