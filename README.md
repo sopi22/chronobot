@@ -20,8 +20,9 @@ You can try it on Telegram: **@ChronoSopiBot**
   `in 6 months`, `next week`, `day after tomorrow`, `Monday`, `this Friday`
   and `next Monday`.
 - Written dates in many shapes: `14DEC26`, `14-Dec-2026`, `Dec. 14th, '26`,
-  `the fourteenth of December`, `the 14th`. A misspelled month like
-  `decmber` gets a "did you mean 14 December?" question.
+  `the fourteenth of December`, `fourteen December`, `the 14th`. A
+  misspelled month like `decmber` gets a "did you mean 14 December?"
+  question.
 - If part of a date is left that it cannot read, like `call mom 172 days`
   or `14 Dez`, it asks instead of setting the reminder on the wrong day.
 - The date, the time and the reminder text can come in any order.
@@ -30,12 +31,16 @@ You can try it on Telegram: **@ChronoSopiBot**
 - If a date is unclear, it asks. `2/6/2028` could be 2 June or 6 February,
   so it shows both. It also asks when you say `next Friday`, when you give a
   date with no time (it offers 09:00), when `June 2` has already passed this
-  year, and when you say something like `after 1pm` or `in the afternoon`.
+  year, and when you say something like `after 1pm`, `in the afternoon` or
+  `tomorrow morning`.
   Every choice comes as a ready line that you can copy and send back.
 - Rejects dates that do not exist, like `February 30` or
   `February 29, 2027`, and dates that have already passed.
-- The reminder text can come before or after the time. `call mom at 5pm` and
-  `5pm call mom` both work.
+- The reminder text can come before or after the time. `call mom at 5pm`,
+  `5pm call mom` and `call mom 5pm` all work. A plain number like `1500`
+  only counts as a time at the start or after `at`, because `pay 1500` is
+  more likely money.
+- Every answer shows the date, so you can see if it is today or tomorrow.
 - Understands `today` and `tomorrow`. If you say a time today that already
   passed, it tells you so. It does not move it to tomorrow without asking.
 - Rejects times that cannot exist, like `1354pm`.
@@ -47,19 +52,20 @@ You can try it on Telegram: **@ChronoSopiBot**
 ## Example
 
 ```
+(said on Monday 14 Dec 2026, 10:00)
 You:  call mom at 1pm
-Bot:  ✅ 'call mom' at 13:00 (Asia/Manila)
+Bot:  ✅ 'call mom' on Mon 14 Dec 2026 at 13:00 (Asia/Manila)
 
 You:  154
-Bot:  ❓ '154' could mean 01:54 (AM) or 13:54 (PM) -- please specify am/pm or use 24-hour format.
-  • AM: 01:54
-  • PM: 13:54
+Bot:  ❓ '154' could be 01:54 or 13:54. Send one of these:
+  • 2026-12-15 at 0154
+  • 2026-12-14 at 1354
 
 You:  1354pm
 Bot:  ❌ '1354pm': hour 13 is not valid with am/pm (must be 1-12)
 
 You:  wake me up at 7am tomorrow
-Bot:  ✅ 'wake me up' at 07:00 (Asia/Manila)
+Bot:  ✅ 'wake me up' on Tue 15 Dec 2026 at 07:00 (Asia/Manila)
 
       I'll message you here the moment it's time.
 
@@ -76,7 +82,6 @@ Bot:  ❓ '2/6/2028' could be 2 June 2028 or 6 February 2028. Send one of these:
   • call mom 2028-06-02 at 1300
   • call mom 2028-02-06 at 1300
 
-(said on Monday 14 Dec 2026)
 You:  4 days from now after 1pm call mom
 Bot:  ❓ 'after 1pm' is not an exact time. Send this, or change the time:
   • call mom 2026-12-18 at 1300
@@ -96,7 +101,7 @@ could still be 9 in the evening, but `0900` is always 24-hour time.
 | `bot/bot.py` | The Telegram bot for running on your own computer (long polling). |
 | `api/index.py` | The same bot as a small Flask function for Vercel (webhook). |
 | `reminders.py` | Saves reminders in Upstash Redis and sends them when they are due. |
-| `tests/` | 1056 tests with pytest. `tests/examples.txt` holds the example sentences, one per line, so I can add my own. |
+| `tests/` | 1127 tests with pytest. `tests/examples.txt` holds the example sentences, one per line, so I can add my own. |
 
 Made with Python 3.12, [python-telegram-bot](https://github.com/python-telegram-bot/python-telegram-bot) 21.6, Flask, httpx and tzdata.
 

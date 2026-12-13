@@ -21,7 +21,7 @@ from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandl
 
 from chrono_engine.canonical import ParsedTime, Status, TzPolicy
 from chrono_engine.dates import UNIT_WORDS, find_date, format_date, looks_like_month, unread_date_part
-from chrono_engine.dst import OccurrenceStatus, next_occurrence_utc, resolve_weekly_occurrence
+from chrono_engine.dst import OccurrenceStatus, resolve_weekly_occurrence
 from chrono_engine.parser import parse_time
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -60,76 +60,6 @@ def _load_dotenv(path: str = ".env") -> None:
             os.environ.setdefault(key.strip(), value.strip())
 
 
-def _split_description_and_time(text: str, *, default_tz: str = "UTC") -> tuple[str | None, str]:
-    """Find the time expression in a message and treat the rest as description.
-
-    Two supported orders, tried in this priority:
-      1. Explicit: "description at/on TIME" -- split on whichever of the
-         literal separators ' at ' / ' on ' appears last, if either does.
-         Always wins; purely syntactic, no time parsing needed to find this
-         split. ' on ' is accepted alongside ' at ' since both read
-         naturally before a clock time ("remind me ... on 10pm"), and
-         picking the rightmost match (not just whichever separator is
-         checked first) keeps this order-independent.
-      2. Forgiving: "TIME description..." with no separator anywhere --
-         find the longest leading run of words that chrono_engine
-         recognizes as a time expression (status != REJECT), and treat
-         everything after it as the description. This only decides *where
-         the time ends*; it never guesses what the time itself means --
-         that's still fully chrono_engine's job, including CLARIFY when
-         ambiguous.
-      If neither applies, the whole message is treated as the time
-      expression (unchanged from before -- surfaces chrono_engine's REJECT
-      message as-is).
-    """
-    lowered = text.lower()
-    idx = max(lowered.rfind(" at "), lowered.rfind(" on "))
-    if idx != -1:
-        description = text[:idx].strip()
-        time_part = text[idx + len(" at "):].strip()
-        return (description or None), time_part
-
-    words = text.split()
-    for n in range(len(words) - 1, 0, -1):
-        candidate = " ".join(words[:n])
-        if parse_time(candidate, default_tz=default_tz).status != Status.REJECT:
-            description = " ".join(words[n:]).strip()
-            return (description or None), candidate
-
-    return None, text
-
-
-_TRAILING_TOMORROW_RE = re.compile(r"\s+tomorrow$", re.IGNORECASE)
-
-
-def _extract_tomorrow(time_part: str) -> tuple[str, bool]:
-    """Strip a trailing "tomorrow" off a time expression, reporting whether
-    it was present. Purely syntactic, same spirit as
-    _split_description_and_time: chrono_engine still parses the remaining
-    clock-time text entirely on its own and never sees the word "tomorrow"
-    -- this only tells the reminder-scheduling caller which date was
-    explicitly meant, instead of leaving "tomorrow" in the string where it
-    would just make the whole expression unparseable."""
-    match = _TRAILING_TOMORROW_RE.search(time_part)
-    if match:
-        return time_part[: match.start()].strip(), True
-    return time_part, False
-
-
-_TRAILING_TODAY_RE = re.compile(r"\s+today$", re.IGNORECASE)
-
-
-def _extract_today(time_part: str) -> tuple[str, bool]:
-    """Strip a trailing "today" off a time expression, reporting whether it
-    was present. Same idea as _extract_tomorrow: chrono_engine never sees
-    the word. The caller uses the flag to refuse (rather than silently roll
-    over to tomorrow) a "today" time that has already passed."""
-    match = _TRAILING_TODAY_RE.search(time_part)
-    if match:
-        return time_part[: match.start()].strip(), True
-    return time_part, False
-
-
 _HOURS_SUFFIX_RE = re.compile(r"^(\d{4})\s*(?:h|hr|hrs)\b", re.IGNORECASE)
 
 
@@ -140,25 +70,6 @@ def _strip_hours_suffix(time_part: str) -> str:
     return _HOURS_SUFFIX_RE.sub(r"\1", time_part.strip(), count=1)
 
 
-def _format_reply(result, description: str | None) -> str:
-    label = f"'{description}'" if description else "That"
-    if result.status == Status.NORMALIZED:
-        tz_note = f" ({result.tz_name})" if result.tz_name else ""
-        return f"✅ {label} at {result.hour:02d}:{result.minute:02d}{tz_note}"
-    if result.status == Status.WARN:
-        return (
-            f"⚠️ {label} at {result.hour:02d}:{result.minute:02d} -- "
-            f"no timezone given, defaulted to {result.tz_name}. "
-            "Add 'LT' or a timezone if that's wrong."
-        )
-    if result.status == Status.CLARIFY:
-        lines = [f"❓ {result.message}"]
-        for c in result.candidates:
-            lines.append(f"  • {c.label}: {c.hour:02d}:{c.minute:02d}")
-        return "\n".join(lines)
-    return f"❌ {result.message}"  # REJECT
-
-
 # ---- one message in, one plan out ----
 
 MAX_MESSAGE_LENGTH = 500
@@ -166,6 +77,11 @@ MAX_MESSAGE_LENGTH = 500
 # Vague times: the bot asks for an exact time and offers one.
 # "after 1pm" offers 13:00. The word periods offer these times:
 _PERIOD_TIMES = {"morning": (9, 0), "afternoon": (13, 0), "evening": (18, 0), "tonight": (20, 0)}
+# "tomorrow morning", "Friday night": a period word right after a date word.
+# "night" offers 20:00 like "tonight".
+_PERIOD_AFTER_DATE_RE = re.compile(
+    r"[\s,]*(?:(?P<period>morning|afternoon|evening)|(?P<tonight>night|tonight))\b", re.IGNORECASE
+)
 _VAGUE_RE = re.compile(
     r"\b(?:after|before)\s+(?P<time>noon|midnight|\d{1,4}(?:[:.]\d{2})?(?:\s*[ap]\.?m\b\.?)?)"
     r"|\b(?P<which>in\s+the|this)\s+(?P<period>morning|afternoon|evening)\b"
@@ -176,6 +92,7 @@ _ON_BEFORE_DATE_RE = re.compile(r"\bon\s*$", re.IGNORECASE)
 _TIME_INTRO_WORDS = ("at", "on", "@")
 _LONGEST_TIME_WORDS = 5  # "half past two pm UTC" is the longest time we read
 _PUNCTUATION = " ,.;:-()!?"
+_NOT_A_TIME = ParsedTime(Status.REJECT, message="not a time here")
 
 
 @dataclass(frozen=True)
@@ -208,9 +125,9 @@ def plan_reminder(text: str, default_tz: str, now_utc: datetime) -> Plan:
       3. find the clock time in what is left; the rest is the description
       4. one clear date and time: schedule it. Anything unclear: ask, with
          ready lines to send back. Anything impossible: refuse.
-    Messages with no date and no vague time take the old time-only path,
-    so they get exactly the same replies as before dates existed. A
-    trailing "today"/"tomorrow" with a readable time also takes that path.
+    A message with no date uses the next time the clock time comes round:
+    today, or tomorrow if it has passed. "today" with a passed time is
+    refused. Every message, with or without a date, gets the same wording.
     """
     stripped = text.strip()
     if not stripped:
@@ -233,23 +150,25 @@ def plan_reminder(text: str, default_tz: str, now_utc: datetime) -> Plan:
             "ask",
             reasons=("unclear date",),
         )
-    rest = stripped
+    rest, vague = stripped, None
     if match is not None:
-        rest = _cut(stripped, match.start, match.end)
-    vague = _VAGUE_RE.search(rest)
-
+        period = _PERIOD_AFTER_DATE_RE.match(stripped, match.end)
+        if period is not None:
+            vague = period
+            rest = _cut(stripped, match.start, period.end())
+        else:
+            rest = _cut(stripped, match.start, match.end)
     if vague is None:
-        if match is None:
-            return _plan_time_only(stripped, default_tz, now_utc)
-        date_word = stripped[match.start:match.end].lower()
-        if date_word in ("today", "tomorrow") and not stripped[match.end:].strip(_PUNCTUATION):
-            old = _plan_time_only(stripped, default_tz, now_utc)
-            if old.reasons != ("bad time",):
-                return old
-    else:
-        rest = _cut(rest, vague.start(), vague.end())
+        vague = _VAGUE_RE.search(rest)
+        if vague is not None:
+            rest = _cut(rest, vague.start(), vague.end())
 
-    description, time_result = _find_time(rest, default_tz)
+    description, time_result = _find_time(rest, default_tz, bare_digits_anywhere=match is not None)
+    if match is None and vague is None and time_result is None:
+        if " " in stripped:
+            return _refusal("I didn't find a time in that. Write it like 'call mom at 5pm' or 'call mom 17:00'.", "bad time")
+        # One word: chrono_engine says exactly what is wrong ("1354pm": hour 13 with pm).
+        return _refusal(parse_time(_strip_hours_suffix(stripped), default_tz=default_tz).message, "bad time")
     return _plan_with_date(stripped, description, match, vague, time_result, default_tz, now_local)
 
 
@@ -276,37 +195,6 @@ def _unread_date_part(text: str, match) -> str | None:
     return None
 
 
-def _plan_time_only(text: str, default_tz: str, now_utc: datetime) -> Plan:
-    """The time-only path, unchanged from before dates were added."""
-    description, time_part = _split_description_and_time(text, default_tz=default_tz)
-    time_part, force_tomorrow = _extract_tomorrow(time_part)
-    time_part, said_today = _extract_today(time_part)
-    time_part = _strip_hours_suffix(time_part)
-    result = parse_time(time_part, default_tz=default_tz)
-    reply = _format_reply(result, description)
-    if result.status == Status.CLARIFY:
-        return Plan(reply, "ask", reasons=("am/pm",))
-    if result.status == Status.REJECT:
-        return Plan(reply, "refuse", reasons=("bad time",))
-
-    occurrence = next_occurrence_utc(
-        result.hour, result.minute, result.tz_name, now_utc=now_utc, force_tomorrow=force_tomorrow
-    )
-    if occurrence.status != OccurrenceStatus.OK:
-        return Plan(
-            reply + f"\n\n⚠️ Couldn't schedule this as a reminder: {occurrence.message}", "refuse", reasons=("dst",)
-        )
-    tz = ZoneInfo(result.tz_name)
-    if said_today and occurrence.instant_utc.astimezone(tz).date() != now_utc.astimezone(tz).date():
-        return Plan(
-            reply + "\n\n⚠️ That time has already passed today, so no reminder was set. "
-            "Send a later time, or say 'tomorrow'.",
-            "refuse",
-            reasons=("past",),
-        )
-    return Plan(reply, "set", fire_at_utc=occurrence.instant_utc, description=description or text)
-
-
 def _cut(text: str, start: int, end: int) -> str:
     """Remove text[start:end], plus an "on" just before it and commas around it."""
     before = _ON_BEFORE_DATE_RE.sub("", text[:start]).rstrip(" ,")
@@ -321,17 +209,28 @@ def _description(words: list[str]) -> str | None:
     return " ".join(kept).strip(_PUNCTUATION) or None
 
 
-def _find_time(rest: str, default_tz: str) -> tuple[str | None, ParsedTime | None]:
+def _find_time(
+    rest: str, default_tz: str, *, bare_digits_anywhere: bool
+) -> tuple[str | None, ParsedTime | None]:
     """Find the clock time in what is left after the date was cut out.
 
     Tried in this order: right after the last "at"/"on", then at the start,
     then at the end, then any word in the middle that starts with a digit.
-    The longest run of words that chrono_engine can read wins. Returns (description, None) when there is no time at all, and a
-    REJECT result when a number after "at" is not a real time."""
+    The longest run of words that chrono_engine can read wins. Returns
+    (description, None) when there is no time at all, and a REJECT result
+    when a number after "at" is not a real time.
+
+    bare_digits_anywhere=False (no date in the message): a plain number like
+    "1500" or "3" counts as a time only at the start or after "at", because
+    at the end or in the middle it is more likely an amount ("pay 1500").
+    "13:00", "5pm" and "1548H" count anywhere."""
     words = rest.split()
 
-    def parse(run: list[str]) -> ParsedTime:
-        return parse_time(_strip_hours_suffix(" ".join(run).strip(_PUNCTUATION)), default_tz=default_tz)
+    def parse(run: list[str], position_free: bool = True) -> ParsedTime:
+        text = " ".join(run).strip(_PUNCTUATION)
+        if not position_free and not bare_digits_anywhere and text.isdigit():
+            return _NOT_A_TIME
+        return parse_time(_strip_hours_suffix(text), default_tz=default_tz)
 
     for i in range(len(words) - 2, -1, -1):
         if words[i].lower() not in _TIME_INTRO_WORDS:
@@ -347,7 +246,7 @@ def _find_time(rest: str, default_tz: str) -> tuple[str | None, ParsedTime | Non
         result = parse(words[:n])
         if result.status != Status.REJECT:
             return _description(words[n:]), result
-        result = parse(words[-n:])
+        result = parse(words[-n:], position_free=False)
         if result.status != Status.REJECT:
             return _description(words[:-n]), result
 
@@ -355,7 +254,7 @@ def _find_time(rest: str, default_tz: str) -> tuple[str | None, ParsedTime | Non
         if not word.strip(_PUNCTUATION)[:1].isdigit():
             continue
         for n in range(min(_LONGEST_TIME_WORDS, len(words) - i), 0, -1):
-            result = parse(words[i:i + n])
+            result = parse(words[i:i + n], position_free=False)
             if result.status != Status.REJECT:
                 return _description(words[:i] + words[i + n:]), result
     return _description(words), None
@@ -388,8 +287,11 @@ def _plan_with_date(
     elif vague is not None:
         times = _vague_times(vague, default_tz)
         if not times:
-            return _refusal(f"I didn't get the time in '{vague.group(0)}'. Send an exact time, like 13:00.", "bad time")
-        questions.append(f"'{vague.group(0)}' is not an exact time.")
+            return _refusal(
+                f"I didn't get the time in '{vague.group(0).strip(_PUNCTUATION)}'. Send an exact time, like 13:00.",
+                "bad time",
+            )
+        questions.append(f"'{vague.group(0).strip(_PUNCTUATION)}' is not an exact time.")
         reasons.append("exact time")
     else:
         times = [(9, 0)]
@@ -403,7 +305,7 @@ def _plan_with_date(
             dates = [c.date for c in parsed.candidates]
         else:
             dates = [parsed.date]
-    elif vague is not None and (vague.group("tonight") or (vague.group("which") or "").lower() == "this"):
+    elif vague is not None and (vague.group("tonight") or (vague.groupdict().get("which") or "").lower() == "this"):
         dates = [today]  # "tonight", "this morning"
     else:
         dates = []  # time only: the next time that clock time comes round
@@ -449,7 +351,7 @@ def _plan_with_date(
 def _vague_times(vague: re.Match, default_tz: str) -> list[tuple[int, int]]:
     """The time(s) to offer for a vague time. "after 1pm" offers 13:00;
     "after 5" offers both 05:00 and 17:00; a word period offers its time."""
-    if vague.group("time"):
+    if vague.groupdict().get("time"):
         result = parse_time(_strip_hours_suffix(vague.group("time")), default_tz=default_tz)
         if result.status in (Status.NORMALIZED, Status.WARN):
             return [(result.hour, result.minute)]
@@ -507,7 +409,7 @@ def _question(questions: list[str], lines: list[str], time_was_open: bool) -> st
 
 
 def _confirm(description, day, hour, minute, tz_name, status) -> str:
-    label = f"'{description}'" if description else "That"
+    label = f"'{description}'" if description else "Reminder"
     when = f"{label} on {format_date(day)} at {hour:02d}:{minute:02d}"
     if status == Status.WARN:
         return f"⚠️ {when}. No timezone given, so I used {tz_name}. Add 'LT' or a timezone if that's wrong."
