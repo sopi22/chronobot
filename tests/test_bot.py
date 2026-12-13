@@ -2,6 +2,9 @@
 No live Telegram connection is needed or used here."""
 from __future__ import annotations
 
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 import pytest
 
 from chrono_engine.canonical import Candidate, ParsedTime, Status, TzPolicy
@@ -12,6 +15,7 @@ from bot.bot import (
     _format_reply,
     _split_description_and_time,
     _strip_hours_suffix,
+    plan_reminder,
 )
 
 
@@ -144,3 +148,52 @@ class TestFormatReply:
         text = _format_reply(result, None)
         assert "⚠️" in text
         assert "Asia/Manila" in text
+
+
+TZ = "Asia/Manila"
+NOW = datetime(2026, 12, 14, 10, 0, tzinfo=ZoneInfo(TZ))  # Monday 10:00
+
+
+def _local(plan):
+    return plan.fire_at_utc.astimezone(ZoneInfo(TZ)).strftime("%Y-%m-%d %H:%M")
+
+
+class TestDateAndTimeTogether:
+    @pytest.mark.parametrize(
+        "text, description",
+        [
+            ("remind me to study C# on June 2, 2028 at 9am", "remind me to study C#"),
+            ("9am June 2, 2028 study", "study"),
+            ("study June 2 2028 9am", "study"),
+            ("2028.06.02 0900 study", "study"),
+            ("study 2028-06-02 at 9:00 am", "study"),
+            ("2 June 2028, 0900H, study", "study"),
+        ],
+    )
+    def test_any_order(self, text, description):
+        plan = plan_reminder(text, TZ, NOW)
+        assert plan.kind == "set"
+        assert _local(plan) == "2028-06-02 09:00"
+        assert plan.description == description
+
+    def test_reply_shows_the_date(self):
+        plan = plan_reminder("dentist 2028.06.02 13:00", TZ, NOW)
+        assert plan.reply.startswith("⚠️ 'dentist' on Fri 2 Jun 2028 at 13:00.")
+
+    def test_on_before_the_date_is_not_part_of_the_description(self):
+        assert plan_reminder("pay rent on Friday at 5pm", TZ, NOW).description == "pay rent"
+
+    def test_time_only_messages_unchanged(self):
+        assert plan_reminder("call mom at 1pm", TZ, NOW).reply == "✅ 'call mom' at 13:00 (Asia/Manila)"
+        assert plan_reminder("wake me up at 7am tomorrow", TZ, NOW).reply == "✅ 'wake me up' at 07:00 (Asia/Manila)"
+
+    def test_tomorrow_first_now_works_too(self):
+        plan = plan_reminder("tomorrow 7am call mom", TZ, NOW)
+        assert (_local(plan), plan.description) == ("2026-12-15 07:00", "call mom")
+
+    def test_new_york_daylight_saving_on_a_future_date(self):
+        ny = "America/New_York"
+        plan = plan_reminder("call 2027-07-04 at 1300", ny, NOW)
+        assert plan.fire_at_utc.strftime("%Y-%m-%d %H:%M") == "2027-07-04 17:00"  # EDT, UTC-4
+        plan = plan_reminder("call 2027-01-04 at 1300", ny, NOW)
+        assert plan.fire_at_utc.strftime("%Y-%m-%d %H:%M") == "2027-01-04 18:00"  # EST, UTC-5

@@ -249,3 +249,42 @@ class TestCheckReminders:
             # claiming both went out.
             assert resp.get_json() == {"sent": 1}
             assert send.await_count == 2
+
+
+class TestDateMessages:
+    def test_date_and_time_schedule_that_exact_minute(self, client):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store,
+        ):
+            _post(client, "remind me to study C# on June 2, 2030 at 9am")
+            store.assert_awaited_once()
+            reminder = store.await_args.args[0]
+            assert reminder.description == "remind me to study C#"
+            assert reminder.fire_at_utc == datetime(2030, 6, 2, 9, 0, tzinfo=ZoneInfo("Asia/Manila"))
+            text = send.await_args.args[-1]
+            assert "on Sun 2 Jun 2030 at 09:00" in text
+            assert "I'll message you here" in text
+
+    def test_question_stores_nothing(self, client):
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store,
+        ):
+            _post(client, "call mom 2/6/2030 at 1pm")
+            store.assert_not_awaited()
+            text = send.await_args.args[-1]
+            assert "call mom 2030-06-02 at 1300" in text
+            assert "call mom 2030-02-06 at 1300" in text
+
+    def test_refusal_stores_nothing(self, client):
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store,
+        ):
+            _post(client, "dentist February 30 at 9am")
+            store.assert_not_awaited()
+            assert "does not exist" in send.await_args.args[-1]

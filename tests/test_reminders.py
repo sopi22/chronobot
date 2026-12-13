@@ -69,3 +69,22 @@ def test_skips_reminders_another_check_already_took():
 def test_every_redis_call_has_a_timeout():
     assert reminders._HTTP_TIMEOUT.read is not None
     assert reminders._HTTP_TIMEOUT.read <= 10
+
+
+def test_far_ahead_reminder_is_stored_with_no_expiry():
+    # A reminder years ahead is one ZADD into the sorted set, scored by its
+    # fire time. No EXPIRE and no trimming, so nothing removes it early.
+    calls = []
+
+    async def command(client, url, token, *args):
+        calls.append(args)
+        return 1
+
+    far = datetime(2075, 6, 2, 1, 0, tzinfo=timezone.utc)
+    env = {"UPSTASH_REDIS_REST_URL": "https://example.invalid", "UPSTASH_REDIS_REST_TOKEN": "x"}
+    with patch("reminders._redis_command", new=command), patch.dict("os.environ", env, clear=False):
+        asyncio.run(reminders.store_reminder(reminders.Reminder(1, "renew passport", far)))
+    assert len(calls) == 1
+    name, key, score, member = calls[0]
+    assert (name, key, score) == ("ZADD", "chronobot:reminders", far.timestamp())
+    assert json.loads(member)["fire_at_utc"] == "2075-06-02T01:00:00+00:00"
