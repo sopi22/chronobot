@@ -175,7 +175,7 @@ _VAGUE_RE = re.compile(
 _ON_BEFORE_DATE_RE = re.compile(r"\bon\s*$", re.IGNORECASE)
 _TIME_INTRO_WORDS = ("at", "on", "@")
 _LONGEST_TIME_WORDS = 5  # "half past two pm UTC" is the longest time we read
-_PUNCTUATION = " ,.;:-"
+_PUNCTUATION = " ,.;:-()!?"
 
 
 @dataclass(frozen=True)
@@ -294,8 +294,8 @@ def _find_time(rest: str, default_tz: str) -> tuple[str | None, ParsedTime | Non
     """Find the clock time in what is left after the date was cut out.
 
     Tried in this order: right after the last "at"/"on", then at the start,
-    then at the end. The longest run of words that chrono_engine can read
-    wins. Returns (description, None) when there is no time at all, and a
+    then at the end, then any word in the middle that starts with a digit.
+    The longest run of words that chrono_engine can read wins. Returns (description, None) when there is no time at all, and a
     REJECT result when a number after "at" is not a real time."""
     words = rest.split()
 
@@ -319,6 +319,14 @@ def _find_time(rest: str, default_tz: str) -> tuple[str | None, ParsedTime | Non
         result = parse(words[-n:])
         if result.status != Status.REJECT:
             return _description(words[:-n]), result
+
+    for i, word in enumerate(words):
+        if not word.strip(_PUNCTUATION)[:1].isdigit():
+            continue
+        for n in range(min(_LONGEST_TIME_WORDS, len(words) - i), 0, -1):
+            result = parse(words[i:i + n])
+            if result.status != Status.REJECT:
+                return _description(words[:i] + words[i + n:]), result
     return _description(words), None
 
 
@@ -403,7 +411,8 @@ def _plan_with_date(
         lines.extend(_ready_lines(description, day, hour, minute, tz_name, marker, now_local, questions, reasons))
     if not lines and "time" not in reasons and "exact time" not in reasons:
         return _refusal("That time has already passed. Send a later date or time.", "past")
-    return Plan(_question(questions, lines), "ask", reasons=tuple(dict.fromkeys(reasons)))
+    time_was_open = "time" in reasons or "exact time" in reasons
+    return Plan(_question(questions, lines, time_was_open), "ask", reasons=tuple(dict.fromkeys(reasons)))
 
 
 def _vague_times(vague: re.Match, default_tz: str) -> list[tuple[int, int]]:
@@ -457,11 +466,12 @@ def _ready_lines(description, day, hour, minute, tz_name, marker, now_local, que
     return lines
 
 
-def _question(questions: list[str], lines: list[str]) -> str:
+def _question(questions: list[str], lines: list[str], time_was_open: bool) -> str:
     text = "❓ " + " ".join(dict.fromkeys(questions))
     if not lines:
         return text + " That one has already passed, so send it again with a later time."
-    intro = "Send this:" if len(lines) == 1 else "Send one of these:"
+    intro = "Send this" if len(lines) == 1 else "Send one of these"
+    intro += ", or change the time:" if time_was_open else ":"
     return "\n".join([f"{text} {intro}"] + [f"  • {line}" for line in lines])
 
 
