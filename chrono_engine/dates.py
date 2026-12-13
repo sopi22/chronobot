@@ -10,6 +10,8 @@ What it reads:
     "14-Dec-2026", "Dec. 14th, '26", "2026-Dec-14", "the fourteenth of
     December", "December the twenty-first"
   - "the 14th" or "the fourteenth" alone: a day of this month
+  - "fourteen December", "December fourteen": day words one to thirty-one,
+    only right next to a month name (never next to "may")
   - relative dates: "today", "tomorrow", "day after tomorrow", "in 3 days",
     "after 172 days", "4 days from now", "3 weeks from today", "2 days later",
     "2 weeks and 3 days from now", "in 1 year, 2 months and 5 days",
@@ -87,10 +89,22 @@ _ORDINAL_WORDS.update({f"twenty-{word}": 20 + i for i, word in enumerate(_SMALL_
 _ORDINAL_WORDS.update({"thirtieth": 30, "thirty-first": 31})
 
 
-def _ordinal_number(text: str) -> int:
-    """'twenty first', 'twenty-first' and 'twentyfirst' are all 21."""
-    key = re.sub(r"[- ]+", "", text.lower())
-    return next(n for word, n in _ORDINAL_WORDS.items() if word.replace("-", "") == key)
+_SMALL_CARDINALS = (
+    "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+    "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty",
+)
+# Day words like "fourteen" are only read right next to a month name.
+_CARDINAL_WORDS = {word: i for i, word in enumerate(_SMALL_CARDINALS, start=1)}
+_CARDINAL_WORDS.update({f"twenty-{word}": 20 + i for i, word in enumerate(_SMALL_CARDINALS[:9], start=1)})
+_CARDINAL_WORDS.update({"thirty": 30, "thirty-one": 31})
+# "twenty first", "twenty-first" and "twentyfirst" all look up as "twentyfirst".
+_DAY_WORD_NUMBERS = {
+    word.replace("-", ""): n for table in (_ORDINAL_WORDS, _CARDINAL_WORDS) for word, n in table.items()
+}
+
+
+def _day_word_number(text: str) -> int:
+    return _DAY_WORD_NUMBERS[re.sub(r"[- ]+", "", text.lower())]
 
 
 # Month words that are really English words, so they are never treated as
@@ -288,7 +302,22 @@ def _month_patterns(month: str) -> tuple[re.Pattern, re.Pattern, re.Pattern]:
 _DAY_MONTH_RE, _MONTH_DAY_RE, _YEAR_MONTH_DAY_RE = _month_patterns(_MON)
 _TYPO_MON = "(?:" + "|".join(sorted(_TYPOS, key=len, reverse=True)) + r")(?![a-z])\.?"
 _TYPO_DAY_MONTH_RE, _TYPO_MONTH_DAY_RE, _TYPO_YEAR_MONTH_DAY_RE = _month_patterns(_TYPO_MON)
-_MONTH_NAME_PATTERNS = (_DAY_MONTH_RE, _MONTH_DAY_RE, _YEAR_MONTH_DAY_RE)
+_CARDINAL = "(?:" + "|".join(
+    w.replace("-", "[- ]?") for w in sorted(_CARDINAL_WORDS, key=len, reverse=True)
+) + ")"
+# "fourteen December", "December fourteen". Not with "may": "no one may enter".
+_MON_NOT_MAY = _MON.replace("|may|", "|")
+_CARDINAL_DAY_MONTH_RE = re.compile(
+    rf"{_START}{_WD_PREFIX}(?P<dc>{_CARDINAL})(?:\s+of)?\s+(?P<mon>{_MON_NOT_MAY}){_YEAR_AFTER_MONTH}{_END}",
+    re.IGNORECASE,
+)
+_CARDINAL_MONTH_DAY_RE = re.compile(
+    rf"(?<![a-z]){_WD_PREFIX}(?P<mon>{_MON_NOT_MAY})\s+(?:the\s+)?(?P<dc>{_CARDINAL}){_YEAR_AFTER_DAY}{_END}",
+    re.IGNORECASE,
+)
+_MONTH_NAME_PATTERNS = (
+    _DAY_MONTH_RE, _MONTH_DAY_RE, _YEAR_MONTH_DAY_RE, _CARDINAL_DAY_MONTH_RE, _CARDINAL_MONTH_DAY_RE
+)
 # "the 14th", "the fourteenth": a day of this month.
 _THE_DAY_RE = re.compile(
     rf"\bthe\s+(?:(?P<d>\d{{1,2}})\s?(?:st|nd|rd|th)|(?P<dw>{_ORDINAL})){_END}", re.IGNORECASE
@@ -308,7 +337,7 @@ _DAYISH = rf"(?:\d{{1,2}}(?:\s?(?:st|nd|rd|th))?|{_ORDINAL})"
 # and "first", "second", "third" are everyday words, so those need more.)
 _LONE_DATE_WORD_RE = re.compile(
     rf"\bthe\s+(?:\d{{1,2}}\s?(?:st|nd|rd|th)|{_ORDINAL})(?![a-z0-9])"
-    r"|(?<![\w.:/-])\d{1,2}\s?(?:st|nd|rd|th)\b"
+    r"|(?<![\w.:/-])\d{1,2}\s?(?:st|nd|rd|th)\s+of\b"
     rf"|\b(?!(?:first|second|third)\b){_ORDINAL}(?![a-z])"
     r"|\b(?:january|february|july|september|october|november|december)\b"
     r"|(?<!\w)'\d{2}(?!\d)",
@@ -431,7 +460,10 @@ def _iso(m: re.Match, today: date) -> ParsedDate:
 
 
 def _day_of(m: re.Match) -> int:
-    return int(m.group("d")) if m.group("d") else _ordinal_number(m.group("dw"))
+    groups = m.groupdict()
+    if groups.get("d"):
+        return int(groups["d"])
+    return _day_word_number(groups.get("dw") or groups["dc"])
 
 
 def _year_of(m: re.Match) -> int | None:
@@ -616,6 +648,8 @@ _CATALOGUE = (
     (_TYPO_DAY_MONTH_RE, _misspelled),
     (_TYPO_YEAR_MONTH_DAY_RE, _misspelled),
     (_THE_DAY_RE, _the_day),
+    (_CARDINAL_DAY_MONTH_RE, _month_name),
+    (_CARDINAL_MONTH_DAY_RE, _month_name),
     (_IN_RE, _relative),
     (_FROM_RE, _relative),
     (_DAY_AFTER_RE, _day_after_tomorrow),

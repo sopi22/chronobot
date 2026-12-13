@@ -167,7 +167,7 @@ class TestTimeMessages:
             _post(client, "call the agent at 12:00 am today")
             store.assert_not_awaited()
             text = send.await_args.kwargs.get("text") or send.await_args.args[-1]
-            assert "already passed today" in text
+            assert text == "❌ That time has already passed. Send a later date or time."
 
 
 class TestCheckReminders:

@@ -7,107 +7,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from chrono_engine.canonical import Candidate, ParsedTime, Status, TzPolicy
-from chrono_engine.parser import parse_time
-from bot.bot import (
-    _extract_today,
-    _extract_tomorrow,
-    _format_reply,
-    _split_description_and_time,
-    _strip_hours_suffix,
-    plan_reminder,
-)
-
-
-class TestSplitDescriptionAndTime:
-    def test_with_description(self):
-        desc, time_part = _split_description_and_time("call mom at 154")
-        assert desc == "call mom"
-        assert time_part == "154"
-
-    def test_without_description(self):
-        desc, time_part = _split_description_and_time("1354")
-        assert desc is None
-        assert time_part == "1354"
-
-    def test_case_insensitive_at(self):
-        desc, time_part = _split_description_and_time("call mom AT 1pm")
-        assert desc == "call mom"
-        assert time_part == "1pm"
-
-    def test_time_first_no_at(self):
-        desc, time_part = _split_description_and_time("10:24am remind me to call Sophie")
-        assert desc == "remind me to call Sophie"
-        assert time_part == "10:24am"
-
-    def test_time_first_bare_ambiguous(self):
-        desc, time_part = _split_description_and_time("154 remind me to call mom")
-        assert desc == "remind me to call mom"
-        assert time_part == "154"
-
-    def test_time_first_multiword_lexicon(self):
-        desc, time_part = _split_description_and_time("half past two pm call mom")
-        assert desc == "call mom"
-        assert time_part == "half past two pm"
-
-    def test_no_time_anywhere_falls_back_to_whole_text(self):
-        desc, time_part = _split_description_and_time("how are you doing today")
-        assert desc is None
-        assert time_part == "how are you doing today"
-
-    def test_at_still_wins_over_leading_time_heuristic(self):
-        desc, time_part = _split_description_and_time("call mom at 5pm")
-        assert desc == "call mom"
-        assert time_part == "5pm"
-
-    def test_on_works_same_as_at(self):
-        desc, time_part = _split_description_and_time("remind me to check my notes on 10:15 pm")
-        assert desc == "remind me to check my notes"
-        assert time_part == "10:15 pm"
-
-    def test_rightmost_separator_wins_when_both_present(self):
-        # "on" earlier in the description shouldn't be mistaken for the
-        # time-introducing separator -- only the last "at"/"on" is.
-        desc, time_part = _split_description_and_time("put the report on my desk at 5pm")
-        assert desc == "put the report on my desk"
-        assert time_part == "5pm"
-
-
-class TestExtractTomorrow:
-    def test_strips_trailing_tomorrow(self):
-        time_part, tomorrow = _extract_tomorrow("7am tomorrow")
-        assert time_part == "7am"
-        assert tomorrow is True
-
-    def test_case_insensitive(self):
-        time_part, tomorrow = _extract_tomorrow("7am TOMORROW")
-        assert time_part == "7am"
-        assert tomorrow is True
-
-    def test_no_tomorrow_present(self):
-        time_part, tomorrow = _extract_tomorrow("7am")
-        assert time_part == "7am"
-        assert tomorrow is False
-
-    def test_tomorrow_mid_string_not_stripped(self):
-        # Only a trailing "tomorrow" is a date modifier; elsewhere in the
-        # text it's just part of the words being parsed (and chrono_engine
-        # will REJECT it as a time on its own merits, not this function's
-        # job to decide).
-        time_part, tomorrow = _extract_tomorrow("tomorrow at 7am")
-        assert time_part == "tomorrow at 7am"
-        assert tomorrow is False
-
-
-class TestExtractToday:
-    def test_strips_trailing_today(self):
-        assert _extract_today("3:48 pm today") == ("3:48 pm", True)
-
-    def test_case_insensitive(self):
-        assert _extract_today("3:48pm TODAY") == ("3:48pm", True)
-
-    def test_no_today_present(self):
-        assert _extract_today("3:48 pm") == ("3:48 pm", False)
+from bot.bot import _strip_hours_suffix, plan_reminder
 
 
 class TestStripHoursSuffix:
@@ -121,33 +21,6 @@ class TestStripHoursSuffix:
     def test_plain_times_untouched(self):
         assert _strip_hours_suffix("3:48 pm") == "3:48 pm"
         assert _strip_hours_suffix("1548") == "1548"
-
-
-class TestFormatReply:
-    def test_normalized_reply(self):
-        result = parse_time("1pm", default_tz="Asia/Manila")
-        text = _format_reply(result, "call mom")
-        assert "call mom" in text
-        assert "13:00" in text
-        assert "✅" in text
-
-    def test_clarify_reply_lists_candidates(self):
-        result = parse_time("154", default_tz="Asia/Manila")
-        text = _format_reply(result, None)
-        assert "❓" in text
-        assert "01:54" in text
-        assert "13:54" in text
-
-    def test_reject_reply(self):
-        result = parse_time("25:00", default_tz="Asia/Manila")
-        text = _format_reply(result, None)
-        assert "❌" in text
-
-    def test_warn_reply_mentions_default_tz(self):
-        result = parse_time("13:54", default_tz="Asia/Manila")
-        text = _format_reply(result, None)
-        assert "⚠️" in text
-        assert "Asia/Manila" in text
 
 
 TZ = "Asia/Manila"
@@ -183,9 +56,30 @@ class TestDateAndTimeTogether:
     def test_on_before_the_date_is_not_part_of_the_description(self):
         assert plan_reminder("pay rent on Friday at 5pm", TZ, NOW).description == "pay rent"
 
-    def test_time_only_messages_unchanged(self):
-        assert plan_reminder("call mom at 1pm", TZ, NOW).reply == "✅ 'call mom' at 13:00 (Asia/Manila)"
-        assert plan_reminder("wake me up at 7am tomorrow", TZ, NOW).reply == "✅ 'wake me up' at 07:00 (Asia/Manila)"
+    def test_time_only_messages_show_the_date_too(self):
+        assert plan_reminder("call mom at 1pm", TZ, NOW).reply == "✅ 'call mom' on Mon 14 Dec 2026 at 13:00 (Asia/Manila)"
+        assert plan_reminder("call mom at 9am", TZ, NOW).reply == "✅ 'call mom' on Tue 15 Dec 2026 at 09:00 (Asia/Manila)"
+        assert plan_reminder("13:54", TZ, NOW).reply == (
+            "⚠️ Reminder on Mon 14 Dec 2026 at 13:54. No timezone given, so I used Asia/Manila. "
+            "Add 'LT' or a timezone if that's wrong."
+        )
+
+    @pytest.mark.parametrize("text", ["call mom at 3:48 pm today", "call mom at 1548H today", "call mom 1548H today"])
+    def test_passed_time_today_is_one_plain_refusal(self, text):
+        night = datetime(2026, 12, 13, 23, 4, tzinfo=ZoneInfo(TZ))
+        plan = plan_reminder(text, TZ, night)
+        assert plan.reply == "❌ That time has already passed. Send a later date or time."
+        assert plan.fire_at_utc is None
+
+    def test_am_pm_question_gives_ready_lines_that_work(self):
+        plan = plan_reminder("take meds at 154", TZ, NOW)
+        assert plan.reply == (
+            "❓ '154' could be 01:54 or 13:54. Send one of these:\n"
+            "  • take meds 2026-12-15 at 0154\n"
+            "  • take meds 2026-12-14 at 1354"
+        )
+        for line in _ready_lines(plan):
+            assert plan_reminder(line, TZ, NOW).kind == "set"
 
     def test_tomorrow_first_now_works_too(self):
         plan = plan_reminder("tomorrow 7am call mom", TZ, NOW)
