@@ -7,7 +7,8 @@
 #   REFUSE: tag        the bot says no and explains
 #
 # ASK tags:    day/month order, which day, start or same day, next year, month end,
-#              time, am/pm, exact time, dst gap, dst overlap, unclear date
+#              time, am/pm, exact time, dst gap, dst overlap, unclear date,
+#              misspelled month, next month
 # REFUSE tags: no such date, past, unreadable date, two dates, too far,
 #              wrong day name, bad time, empty, too long
 #
@@ -15,7 +16,7 @@
 #   Monday 14 December 2026, 10:00, time zone Asia/Manila.
 # A line "@zone America/New_York" switches the time zone for the lines below it.
 # A line "@now 2027-01-31 10:00" switches "now" for the lines below it
-# (only used for the month-end rules at the bottom).
+# (used for the month-end rules and the written-dates group at the bottom).
 #
 # For every ASK line the runner also sends back each offered line and checks
 # that it sets a reminder with no more questions.
@@ -457,6 +458,213 @@ in 1 year at 0900 x | ASK: month end
 in 4 years at 0900 x | 2032-02-29 09:00
 in 1 month at 0900 x | 2028-03-29 09:00
 tomorrow at 0900 x | 2028-03-01 09:00
+@now 2026-12-14 10:00
+
+# 15. Written dates, every form. "Now" here is Sunday 13 Dec 2026, 10:00.
+#     The full sweep of all combinations is in tests/test_date_sweep.py.
+@now 2026-12-13 10:00
+# Day forms: 14, 14th, 14 th, fourteenth, the 14th, the fourteenth.
+exam 14 December at 0900 | 2026-12-14 09:00
+14th December 0900 exam | 2026-12-14 09:00
+exam at 0900 on 14 th December | 2026-12-14 09:00
+0900 exam fourteenth December room B | 2026-12-14 09:00
+on the 14th of December, exam at 9am | 2026-12-14 09:00
+exam the fourteenth of December at 0900 | 2026-12-14 09:00
+fourteenth of december 0900 exam | 2026-12-14 09:00
+exam at 0900 on 14th of Dec | 2026-12-14 09:00
+0900 exam December 14 room B | 2026-12-14 09:00
+on December 14th, exam at 9am | 2026-12-14 09:00
+exam December 14 th at 0900 | 2026-12-14 09:00
+December the 14th 0900 exam | 2026-12-14 09:00
+exam at 0900 on December fourteenth | 2026-12-14 09:00
+0900 exam December the fourteenth room B | 2026-12-14 09:00
+# Month forms: full, 3 letters, with a dot, any case.
+on 14 Dec, exam at 9am | 2026-12-14 09:00
+exam 14 Dec. at 0900 | 2026-12-14 09:00
+14 dec 0900 exam | 2026-12-14 09:00
+exam at 0900 on 14 DEC | 2026-12-14 09:00
+0900 exam 14 DECEMBER room B | 2026-12-14 09:00
+on 14 december, exam at 9am | 2026-12-14 09:00
+exam Dec 14 at 0900 | 2026-12-14 09:00
+Dec. 14 0900 exam | 2026-12-14 09:00
+exam at 0900 on dec 14 | 2026-12-14 09:00
+0900 exam DEC 14 room B | 2026-12-14 09:00
+on DECEMBER 14, exam at 9am | 2026-12-14 09:00
+exam december 14th at 0900 | 2026-12-14 09:00
+Dec. 14th 0900 exam | 2026-12-14 09:00
+# Separators: space, -, /, ., nothing.
+exam at 0900 on 14-Dec | 2026-12-14 09:00
+0900 exam 14/Dec room B | 2026-12-14 09:00
+on 14.Dec, exam at 9am | 2026-12-14 09:00
+exam 14Dec at 0900 | 2026-12-14 09:00
+14DEC 0900 exam | 2026-12-14 09:00
+exam at 0900 on Dec-14 | 2026-12-14 09:00
+0900 exam Dec/14 room B | 2026-12-14 09:00
+on Dec.14, exam at 9am | 2026-12-14 09:00
+exam Dec14 at 0900 | 2026-12-14 09:00
+# Years: 2026, '26, 26, with or without a comma.
+14 Dec 2026 0900 exam | 2026-12-14 09:00
+exam at 0900 on 14 Dec, 2026 | 2026-12-14 09:00
+0900 exam 14 Dec '26 room B | 2026-12-14 09:00
+on 14 Dec 26, exam at 9am | 2026-12-14 09:00
+exam 14-Dec-2026 at 0900 | 2026-12-14 09:00
+14-Dec-26 0900 exam | 2026-12-14 09:00
+exam at 0900 on 14/Dec/2026 | 2026-12-14 09:00
+0900 exam 14/Dec/26 room B | 2026-12-14 09:00
+on 14.Dec.2026, exam at 9am | 2026-12-14 09:00
+exam 14.Dec.26 at 0900 | 2026-12-14 09:00
+14DEC26 0900 exam | 2026-12-14 09:00
+exam at 0900 on 14DEC2026 | 2026-12-14 09:00
+0900 exam 14 December 2026 room B | 2026-12-14 09:00
+on 14th of December 2026, exam at 9am | 2026-12-14 09:00
+exam Dec 14 2026 at 0900 | 2026-12-14 09:00
+Dec 14, 2026 0900 exam | 2026-12-14 09:00
+exam at 0900 on Dec 14 '26 | 2026-12-14 09:00
+0900 exam Dec 14, '26 room B | 2026-12-14 09:00
+on Dec 14 26, exam at 9am | 2026-12-14 09:00
+exam Dec-14-2026 at 0900 | 2026-12-14 09:00
+Dec-14-26 0900 exam | 2026-12-14 09:00
+exam at 0900 on Dec/14/2026 | 2026-12-14 09:00
+0900 exam Dec.14.2026 room B | 2026-12-14 09:00
+on December 14th, 2026, exam at 9am | 2026-12-14 09:00
+exam December the 14th, 2026 at 0900 | 2026-12-14 09:00
+DEC 14 2026 0900 exam | 2026-12-14 09:00
+exam at 0900 on dec. 14, '26 | 2026-12-14 09:00
+0900 exam Mon 14 Dec 2026 room B | 2026-12-14 09:00
+on Monday, December 14, 2026, exam at 9am | 2026-12-14 09:00
+# Year first: Y-M-D with a month name.
+exam 2026-Dec-14 at 0900 | 2026-12-14 09:00
+2026 Dec 14 0900 exam | 2026-12-14 09:00
+exam at 0900 on 2026/Dec/14 | 2026-12-14 09:00
+0900 exam 2026.Dec.14 room B | 2026-12-14 09:00
+on 2026 December 14, exam at 9am | 2026-12-14 09:00
+exam 2026-december-14th at 0900 | 2026-12-14 09:00
+# Another year and month.
+21 March 2027 0900 exam | 2027-03-21 09:00
+exam at 0900 on 21st March 2027 | 2027-03-21 09:00
+0900 exam 21 st Mar 2027 room B | 2027-03-21 09:00
+on twenty-first of March 2027, exam at 9am | 2027-03-21 09:00
+exam twenty first March 2027 at 0900 | 2027-03-21 09:00
+twentyfirst of march 2027 0900 exam | 2027-03-21 09:00
+exam at 0900 on March 21, 2027 | 2027-03-21 09:00
+0900 exam Mar 21st '27 room B | 2027-03-21 09:00
+on 21-Mar-27, exam at 9am | 2027-03-21 09:00
+exam 21MAR27 at 0900 | 2027-03-21 09:00
+2027-Mar-21 0900 exam | 2027-03-21 09:00
+exam at 0900 on the 21st of March 2027 | 2027-03-21 09:00
+0900 exam March the twenty-first, 2027 room B | 2027-03-21 09:00
+# Already passed this year without a year: asks about next year.
+on 21 March, exam at 9am | ASK: next year
+exam March 21st at 0900 | ASK: next year
+twenty-first of March 0900 exam | ASK: next year
+exam at 0900 on 21-Mar | ASK: next year
+0900 exam the 21st of March room B | ASK: next year
+on Jan 1, exam at 9am | ASK: next year
+exam first of January at 0900 | ASK: next year
+# Every spelled-out day, first to thirty-first (January 2027).
+exam the first of January 2027 at 0900 | 2027-01-01 09:00
+exam the second of January 2027 at 0900 | 2027-01-02 09:00
+exam the third of January 2027 at 0900 | 2027-01-03 09:00
+exam the fourth of January 2027 at 0900 | 2027-01-04 09:00
+exam the fifth of January 2027 at 0900 | 2027-01-05 09:00
+exam the sixth of January 2027 at 0900 | 2027-01-06 09:00
+exam the seventh of January 2027 at 0900 | 2027-01-07 09:00
+exam the eighth of January 2027 at 0900 | 2027-01-08 09:00
+exam the ninth of January 2027 at 0900 | 2027-01-09 09:00
+exam the tenth of January 2027 at 0900 | 2027-01-10 09:00
+exam the eleventh of January 2027 at 0900 | 2027-01-11 09:00
+exam the twelfth of January 2027 at 0900 | 2027-01-12 09:00
+exam the thirteenth of January 2027 at 0900 | 2027-01-13 09:00
+exam the fourteenth of January 2027 at 0900 | 2027-01-14 09:00
+exam the fifteenth of January 2027 at 0900 | 2027-01-15 09:00
+exam the sixteenth of January 2027 at 0900 | 2027-01-16 09:00
+exam the seventeenth of January 2027 at 0900 | 2027-01-17 09:00
+exam the eighteenth of January 2027 at 0900 | 2027-01-18 09:00
+exam the nineteenth of January 2027 at 0900 | 2027-01-19 09:00
+exam the twentieth of January 2027 at 0900 | 2027-01-20 09:00
+exam the twenty-first of January 2027 at 0900 | 2027-01-21 09:00
+exam the twenty-second of January 2027 at 0900 | 2027-01-22 09:00
+exam the twenty third of January 2027 at 0900 | 2027-01-23 09:00
+exam the twentyfourth of January 2027 at 0900 | 2027-01-24 09:00
+exam the twenty-fifth of January 2027 at 0900 | 2027-01-25 09:00
+exam the twenty-sixth of January 2027 at 0900 | 2027-01-26 09:00
+exam the twenty-seventh of January 2027 at 0900 | 2027-01-27 09:00
+exam the twenty-eighth of January 2027 at 0900 | 2027-01-28 09:00
+exam the twenty-ninth of January 2027 at 0900 | 2027-01-29 09:00
+exam the thirtieth of January 2027 at 0900 | 2027-01-30 09:00
+exam the thirty-first of January 2027 at 0900 | 2027-01-31 09:00
+exam thirty-first of February 2027 at 0900 | REFUSE: no such date
+exam the thirtieth of February at 0900 | REFUSE: no such date
+# 'the 14th' alone: this month. Passed, or not in this month: asks about next month.
+exam the 14th at 0900 | 2026-12-14 09:00
+exam on the 20th at 0900 | 2026-12-20 09:00
+the 31st at 0900 party | 2026-12-31 09:00
+exam the fourteenth at 0900 | 2026-12-14 09:00
+exam the 13th at 1700 | 2026-12-13 17:00
+exam the 13th at 0900 | REFUSE: past
+exam the 5th at 0900 | ASK: next month
+exam the fifth at 0900 | ASK: next month
+exam on the 1st at 0900 | ASK: next month
+the 14th | ASK: time
+# Misspelled months: one letter missing, doubled or swapped. The bot asks "did you mean" with a ready line.
+exam 14 decmber 2027 at 0900 | ASK: misspelled month
+exam 14 deccember 2027 at 0900 | ASK: misspelled month
+exam 14 decmeber 2027 at 0900 | ASK: misspelled month
+exam 14 decembr 2027 at 0900 | ASK: misspelled month
+exam 14 janury 2027 at 0900 | ASK: misspelled month
+exam 14 janaury 2027 at 0900 | ASK: misspelled month
+exam 14 febuary 2027 at 0900 | ASK: misspelled month
+exam 14 feburary 2027 at 0900 | ASK: misspelled month
+exam 14 marhc 2027 at 0900 | ASK: misspelled month
+exam 14 mrach 2027 at 0900 | ASK: misspelled month
+exam 14 apirl 2027 at 0900 | ASK: misspelled month
+exam 14 aprli 2027 at 0900 | ASK: misspelled month
+exam 14 juen 2027 at 0900 | ASK: misspelled month
+exam 14 jnue 2027 at 0900 | ASK: misspelled month
+exam 14 jluy 2027 at 0900 | ASK: misspelled month
+exam 14 juyl 2027 at 0900 | ASK: misspelled month
+exam 14 agust 2027 at 0900 | ASK: misspelled month
+exam 14 augsut 2027 at 0900 | ASK: misspelled month
+exam 14 septmber 2027 at 0900 | ASK: misspelled month
+exam 14 sepetmber 2027 at 0900 | ASK: misspelled month
+exam 14 ocotber 2027 at 0900 | ASK: misspelled month
+exam 14 octobr 2027 at 0900 | ASK: misspelled month
+exam 14 novmber 2027 at 0900 | ASK: misspelled month
+exam 14 novemebr 2027 at 0900 | ASK: misspelled month
+exam 14 decmber at 0900 | ASK: misspelled month
+exam decmber 14 at 0900 | ASK: misspelled month
+exam fourteenth of decmber at 0900 | ASK: misspelled month
+exam 14-decmber-2027 0900 | ASK: misspelled month
+Decmber 14th, 2027 0900 exam | ASK: misspelled month
+exam 31 jnue 2027 at 0900 | REFUSE: no such date
+# Safety net: date words the bot could not read. It asks, it never sets today.
+exam 14 Dez at 0900 | ASK: unclear date
+exam Dez 14 at 0900 | ASK: unclear date
+exam 14. Dezember 2026 at 0900 | ASK: unclear date
+exam 14 Oktober at 0900 | ASK: unclear date
+exam 14 Juni 2027 at 0900 | ASK: unclear date
+exam 14 Mai at 0900 | ASK: unclear date
+exam fourteen december at 0900 | ASK: unclear date
+exam in december at 0900 | ASK: unclear date
+exam fourteenth at 0900 | ASK: unclear date
+exam 14th at 0900 | ASK: unclear date
+exam 14 Xyz 2026 at 0900 | ASK: unclear date
+exam the 14th of Dez at 0900 | ASK: unclear date
+exam '26 at 0900 | ASK: unclear date
+my 2nd exam at 9am | ASK: unclear date
+# Number dates where day and month are unclear still ask.
+exam 05/06 at 0900 | ASK: day/month order
+exam 5/6/2027 at 0900 | ASK: day/month order
+exam 05.06.2027 0900 | ASK: day/month order
+exam 05-06-2027 at 0900 | ASK: day/month order
+# Normal words next to numbers are left alone.
+pay 30 pesos at 5pm | 2026-12-13 17:00
+set 5 alarms at 6pm | 2026-12-13 18:00
+call Jan at 5pm | 2026-12-13 17:00
+call 3 times at 5pm | 2026-12-13 17:00
+the 5 kids at 5pm | 2026-12-13 17:00
+say hi to June at 5pm | 2026-12-13 17:00
+I may be late, call at 5pm | 2026-12-13 17:00
 @now 2026-12-14 10:00
 
 # 14. Empty and very long messages (the limit is 500 characters).
