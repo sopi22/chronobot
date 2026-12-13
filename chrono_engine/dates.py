@@ -6,7 +6,10 @@ time zone), so the same text always gives the same answer in tests.
 
 What it reads:
   - exact dates: "2028.06.02", "2028-06-02", "June 2, 2028", "2 June 2028",
-    "Jun 2", "June 2nd", "2nd of June", "2/6/2028", "02/06"
+    "Jun 2", "June 2nd", "2nd of June", "2/6/2028", "02/06", "14DEC26",
+    "14-Dec-2026", "Dec. 14th, '26", "2026-Dec-14", "the fourteenth of
+    December", "December the twenty-first"
+  - "the 14th" or "the fourteenth" alone: a day of this month
   - relative dates: "today", "tomorrow", "day after tomorrow", "in 3 days",
     "after 172 days", "4 days from now", "3 weeks from today", "2 days later",
     "2 weeks and 3 days from now", "in 1 year, 2 months and 5 days",
@@ -33,6 +36,18 @@ Rules I decided (the tests in tests/examples.txt check every one):
     is the year ("2 June 2030"). Write "June 2 at 2030" for a clock time.
   - "2/6/2028" or "02/06": when both numbers are 12 or under, it asks
     which one is the day. "13/6" has only one reading.
+  - Two digits after a month name are the year when they touch it or come
+    after -, / or . ("14DEC26", "14-Dec-26"), or after an apostrophe
+    ("'26"). After a plain space they are only a year from 24 up, because
+    "Dec 14 12" could be 12 o'clock.
+  - "the 14th" when the 14th has passed this month (or this month has no
+    31st): it asks and offers the next month that has that day.
+  - A month name with one letter missing, doubled or swapped ("decmber",
+    "deccember", "decmeber") is never read silently: it asks "did you mean
+    14 December?" with a ready line. Only slips of 4+ letters that point at
+    one month count.
+  - Words that only look like a month ("Dez", "Dezember", "Juni") are
+    never read as a date. The bot asks instead (see unread_date_part).
   - The short day names "sat" and "sun" are also everyday words, so they
     only count after "on", "this" or "next".
   - Dates more than 100 years ahead are refused.
@@ -61,6 +76,73 @@ _NUMBER_WORDS = {
     "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
     "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
 }
+
+_SMALL_ORDINALS = (
+    "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth",
+    "eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth", "sixteenth", "seventeenth",
+    "eighteenth", "nineteenth", "twentieth",
+)
+_ORDINAL_WORDS = {word: i for i, word in enumerate(_SMALL_ORDINALS, start=1)}
+_ORDINAL_WORDS.update({f"twenty-{word}": 20 + i for i, word in enumerate(_SMALL_ORDINALS[:9], start=1)})
+_ORDINAL_WORDS.update({"thirtieth": 30, "thirty-first": 31})
+
+
+def _ordinal_number(text: str) -> int:
+    """'twenty first', 'twenty-first' and 'twentyfirst' are all 21."""
+    key = re.sub(r"[- ]+", "", text.lower())
+    return next(n for word, n in _ORDINAL_WORDS.items() if word.replace("-", "") == key)
+
+
+# Month words that are really English words, so they are never treated as
+# a misspelled or look-alike month.
+_ENGLISH_WORDS = frozenset({
+    "arch", "mach", "marc", "aril", "marco", "marcy", "junk", "jung", "juno",
+    "jab", "jag", "jam", "jar", "jaw", "jay", "fed", "fee", "few", "fez", "fen", "mad", "man", "map", "mat",
+    "max", "maw", "mac", "ape", "apt", "jug", "jut", "auk", "sea", "see", "set", "sew", "sex",
+    "nod", "nor", "not", "now", "nob", "den", "dew", "deb", "app", "sec", "aux", "def", "non", "mag", "mam",
+    "marsh", "match", "larch", "parch",
+})
+_REAL_MONTH_WORDS = frozenset(
+    {name.lower() for name in _MONTH_NAMES} | {name[:3].lower() for name in _MONTH_NAMES} | {"sept"}
+)
+
+
+def _misspellings() -> dict[str, int]:
+    """Common slips in a full month name: one letter missing, doubled, or
+    two letters swapped ("decmber", "deccember", "decmeber"). Only kept
+    when 4 letters or longer and pointing at exactly one month."""
+    seen: dict[str, set[int]] = {}
+    for number, name in enumerate(_MONTH_NAMES, start=1):
+        w = name.lower()
+        variants = {w[:i] + w[i + 1:] for i in range(len(w))}
+        variants |= {w[:i] + w[i] + w[i:] for i in range(len(w))}
+        variants |= {w[:i] + w[i + 1] + w[i] + w[i + 2:] for i in range(len(w) - 1)}
+        for variant in variants:
+            seen.setdefault(variant, set()).add(number)
+    return {
+        v: months.pop() for v, months in seen.items()
+        if len(v) >= 4 and len(months) == 1 and v not in _REAL_MONTH_WORDS and v not in _ENGLISH_WORDS
+    }
+
+
+_TYPOS = _misspellings()
+_LETTERS = "abcdefghijklmnopqrstuvwxyz"
+# Words that look like a month: real ones, the slips above, a month word
+# with its last letter changed ("Dez", "Juni", "Mai"), and a full month
+# name of 5+ letters with any one letter changed ("Dezember", "Oktober").
+# Next to a day number in text the bot could not read, they mean "ask, do
+# not guess". They are never read as a date.
+_MONTH_LIKE = (
+    _REAL_MONTH_WORDS
+    | set(_TYPOS)
+    | {w[:-1] + c for w in _REAL_MONTH_WORDS for c in _LETTERS}
+    | {
+        w[:i] + c + w[i + 1:]
+        for w in (name.lower() for name in _MONTH_NAMES if len(name) >= 5)
+        for i in range(len(w))
+        for c in _LETTERS
+    }
+) - _ENGLISH_WORDS
 
 
 class DateChoice(NamedTuple):
@@ -145,7 +227,7 @@ def _no_such_date(day: int, month: int, year: int | None) -> ParsedDate:
 
 _MON = (
     r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
-    r"|sep(?:t(?:ember)?|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?"
+    r"|sep(?:t(?:ember)?|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?![a-z])\.?"
 )
 _WD_LONG = (
     r"mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?"
@@ -162,8 +244,20 @@ _START = r"(?<![\w./:-])"
 _END_NUM = r"(?![\w/:-]|\.\d)"
 _END = r"(?!\w|[:.]\d)"
 _WD_PREFIX = rf"(?:(?P<wd>{_WD_ANY})\b\.?,?\s+)?"
-_DAY = r"(?P<d>\d{1,2})(?:st|nd|rd|th)?"
-_YEAR = r"(?:,?\s+(?P<y>20\d{2}))?"
+_ORDINAL = "(?:" + "|".join(
+    w.replace("-", "[- ]?") for w in sorted(_ORDINAL_WORDS, key=len, reverse=True)
+) + ")"
+# "14", "14th", "14 th", "fourteenth", "twenty-first"
+_DAY = rf"(?:(?P<d>\d{{1,2}})(?:\s?(?:st|nd|rd|th))?|(?P<dw>{_ORDINAL}))"
+_SEP = r"\s*[-/.]?\s*"  # space, -, / or . (or nothing: "14DEC26")
+# The year after a month name: "2026", "'26", "-26", "26" stuck to the month
+# ("14DEC26"), or " 26" with a space. With a space, a 2-digit number is only
+# a year from 24 up, because "Dec 14 12" could be 12 o'clock.
+_YEAR_TAIL = (
+    r",?\s*'\s*(?P<ya>\d{2})|,?\s*[-/.]?\s*(?P<yb>20\d{2})|\s*[-/.]\s*(?P<yc>\d{2})|,?\s+(?P<ye>2[4-9]|[3-9]\d)"
+)
+_YEAR_AFTER_DAY = rf"(?:{_YEAR_TAIL})?"
+_YEAR_AFTER_MONTH = rf"(?:{_YEAR_TAIL}|(?P<yd>\d{{2}}))?"
 
 _ISO_RE = re.compile(
     rf"{_START}{_WD_PREFIX}(?P<y>\d{{4}})(?P<s>[./-])(?P<m>\d{{1,2}})(?P=s)(?P<d>\d{{1,2}}){_END_NUM}",
@@ -174,20 +268,88 @@ _NUMERIC_YEAR_RE = re.compile(
     re.IGNORECASE,
 )
 _NUMERIC_RE = re.compile(rf"{_START}(?P<a>\d{{1,2}})/(?P<b>\d{{1,2}}){_END_NUM}")
-_MONTH_DAY_RE = re.compile(rf"\b{_WD_PREFIX}(?P<mon>{_MON})\s+{_DAY}{_YEAR}{_END}", re.IGNORECASE)
-_DAY_MONTH_RE = re.compile(
-    rf"{_START}{_WD_PREFIX}{_DAY}\s+(?:of\s+)?(?P<mon>{_MON}){_YEAR}{_END}", re.IGNORECASE
+
+
+def _month_patterns(month: str) -> tuple[re.Pattern, re.Pattern, re.Pattern]:
+    """Day-month, month-day and year-month-day patterns for one set of month words."""
+    day_month = re.compile(
+        rf"{_START}{_WD_PREFIX}(?:the\s+)?{_DAY}(?:\s+of\s+|{_SEP})(?P<mon>{month}){_YEAR_AFTER_MONTH}{_END}",
+        re.IGNORECASE,
+    )
+    month_day = re.compile(
+        rf"(?<![a-z]){_WD_PREFIX}(?P<mon>{month}){_SEP}(?:the\s+)?{_DAY}{_YEAR_AFTER_DAY}{_END}", re.IGNORECASE
+    )
+    year_month_day = re.compile(
+        rf"{_START}(?P<yb>20\d{{2}}){_SEP}(?P<mon>{month}){_SEP}{_DAY}{_END}", re.IGNORECASE
+    )
+    return day_month, month_day, year_month_day
+
+
+_DAY_MONTH_RE, _MONTH_DAY_RE, _YEAR_MONTH_DAY_RE = _month_patterns(_MON)
+_TYPO_MON = "(?:" + "|".join(sorted(_TYPOS, key=len, reverse=True)) + r")(?![a-z])\.?"
+_TYPO_DAY_MONTH_RE, _TYPO_MONTH_DAY_RE, _TYPO_YEAR_MONTH_DAY_RE = _month_patterns(_TYPO_MON)
+_MONTH_NAME_PATTERNS = (_DAY_MONTH_RE, _MONTH_DAY_RE, _YEAR_MONTH_DAY_RE)
+# "the 14th", "the fourteenth": a day of this month.
+_THE_DAY_RE = re.compile(
+    rf"\bthe\s+(?:(?P<d>\d{{1,2}})\s?(?:st|nd|rd|th)|(?P<dw>{_ORDINAL})){_END}", re.IGNORECASE
 )
 _IN_RE = re.compile(rf"\b(?:in|after)\s+{_DURATION}", re.IGNORECASE)
 _FROM_RE = re.compile(rf"\b{_DURATION}\s+(?:from\s+(?:now|today)|later)\b", re.IGNORECASE)
 _AMOUNT_PART_RE = re.compile(rf"(?P<n>{_NUMBER})\s+(?P<unit>day|week|month|year)", re.IGNORECASE)
 
-# Used by the bot as a safety net: an amount of days/weeks/months/years
-# that is still in the message after the date was cut out was not read.
-# A plural unit word right next to the date is suspect too. The singular
-# words are left alone, because "new year" or "leap day" are normal text.
-AMOUNT_RE = re.compile(rf"\b{_AMOUNT}", re.IGNORECASE)
+# The safety net (see unread_date_part below). A plural unit word right next
+# to the date is suspect too. The singular words are left alone, because
+# "new year" or "leap day" are normal text.
+_AMOUNT_RE = re.compile(rf"\b{_AMOUNT}", re.IGNORECASE)
 UNIT_WORDS = frozenset({"days", "weeks", "months", "years"})
+_DAYISH = rf"(?:\d{{1,2}}(?:\s?(?:st|nd|rd|th))?|{_ORDINAL})"
+# A date word that is never normal text: "fourteenth", "the 14th", "the first",
+# "December". (May, March, June, April and August are also names or verbs,
+# and "first", "second", "third" are everyday words, so those need more.)
+_LONE_DATE_WORD_RE = re.compile(
+    rf"\bthe\s+(?:\d{{1,2}}\s?(?:st|nd|rd|th)|{_ORDINAL})(?![a-z0-9])"
+    r"|(?<![\w.:/-])\d{1,2}\s?(?:st|nd|rd|th)\b"
+    rf"|\b(?!(?:first|second|third)\b){_ORDINAL}(?![a-z])"
+    r"|\b(?:january|february|july|september|october|november|december)\b"
+    r"|(?<!\w)'\d{2}(?!\d)",
+    re.IGNORECASE,
+)
+_DAY_THEN_WORD_RE = re.compile(
+    rf"(?<![\w.:/-]){_DAYISH}{_SEP}(?:of\s+)?(?P<word>[a-z]{{3,10}})(?![a-z])", re.IGNORECASE
+)
+# Day, any word, year (or word, day, year): "14 Xyz 2026" is a date the
+# bot could not read, whatever the word is.
+_DAY_WORD_YEAR_RE = re.compile(
+    rf"(?<![\w.:/-]){_DAYISH}{_SEP}[a-z]{{3,10}}\.?{_SEP},?\s*(?:20\d{{2}}|'\d{{2}})(?!\d)"
+    rf"|(?<![a-z])[a-z]{{3,10}}\.?{_SEP}{_DAYISH},?{_SEP}(?:20\d{{2}}|'\d{{2}})(?!\d)",
+    re.IGNORECASE,
+)
+_WORD_THEN_DAY_RE = re.compile(
+    rf"(?<![a-z])(?P<word>[a-z]{{3,10}})\.?{_SEP}(?:the\s+)?(?:\d{{1,2}}(?![\d:.]\d|\d)|{_ORDINAL})(?![a-z])",
+    re.IGNORECASE,
+)
+
+
+def looks_like_month(word: str) -> bool:
+    """True for a month name, a slip in one, or a look-alike ("Dez")."""
+    return word.lower().rstrip(".") in _MONTH_LIKE
+
+
+def unread_date_part(text: str) -> str | None:
+    """Safety net for the bot. `text` is the message with the date (if one
+    was read) cut out. Returns the part that still looks like a date, so
+    the bot asks instead of setting a reminder on the wrong day:
+    "172 days", "fourteenth", "the 14th", "December", "'26", or a day number
+    next to a month-like word ("14 Dez", "decmbr 14")."""
+    for pattern in (_AMOUNT_RE, _LONE_DATE_WORD_RE, _DAY_WORD_YEAR_RE):
+        found = pattern.search(text)
+        if found is not None:
+            return found.group(0).strip()
+    for pattern in (_DAY_THEN_WORD_RE, _WORD_THEN_DAY_RE):
+        for found in pattern.finditer(text):
+            if found.group("word").lower() in _MONTH_LIKE:
+                return found.group(0).strip()
+    return None
 _DAY_AFTER_RE = re.compile(r"\b(?:the\s+)?day\s+after\s+tomorrow\b", re.IGNORECASE)
 _TODAY_RE = re.compile(r"\b(?P<word>today|tomorrow|yesterday)\b", re.IGNORECASE)
 _NEXT_UNIT_RE = re.compile(r"\bnext\s+(?P<unit>week|month|year)\b", re.IGNORECASE)
@@ -233,7 +395,7 @@ def _exact(m: re.Match, today: date, day: int, month: int, year: int | None) -> 
         result = date(year, month, day)
         if result < today:
             message = _PAST
-            if m.re in (_MONTH_DAY_RE, _DAY_MONTH_RE) and year % 100 < 60:
+            if m.re in _MONTH_NAME_PATTERNS and year % 100 < 60:
                 message += f" If {year} was a time, write it as {year // 100:02d}:{year % 100:02d}."
             return _refuse(message, "past")
     else:
@@ -268,9 +430,57 @@ def _iso(m: re.Match, today: date) -> ParsedDate:
     return _exact(m, today, int(m.group("d")), int(m.group("m")), int(m.group("y")))
 
 
+def _day_of(m: re.Match) -> int:
+    return int(m.group("d")) if m.group("d") else _ordinal_number(m.group("dw"))
+
+
+def _year_of(m: re.Match) -> int | None:
+    groups = m.groupdict()
+    for name in ("ya", "yb", "yc", "yd", "ye"):
+        if groups.get(name):
+            year = int(groups[name])
+            return year if year >= 100 else 2000 + year
+    return None
+
+
 def _month_name(m: re.Match, today: date) -> ParsedDate:
-    year = int(m.group("y")) if m.group("y") else None
-    return _exact(m, today, int(m.group("d")), _month_number(m.group("mon")), year)
+    return _exact(m, today, _day_of(m), _month_number(m.group("mon")), _year_of(m))
+
+
+def _misspelled(m: re.Match, today: date) -> ParsedDate:
+    """'14 decmber': ask, offering the date it most likely means."""
+    word = m.group("mon").rstrip(".").lower()
+    month = _TYPOS[word]
+    parsed = _exact(m, today, _day_of(m), month, _year_of(m))
+    if parsed.status == Status.REJECT:
+        return parsed
+    meant = parsed.date or parsed.candidates[0].date
+    return _ask(
+        f"'{m.group('mon')}' looks like a spelling slip. Did you mean {format_date(meant)}?",
+        "misspelled month",
+        DateChoice(_MONTH_NAMES[month - 1], meant),
+    )
+
+
+def _the_day(m: re.Match, today: date) -> ParsedDate:
+    """'the 14th': this month. If that day has passed, or this month does
+    not have it, ask and offer the next month that has it."""
+    day = _day_of(m)
+    if not 1 <= day <= 31:
+        return _refuse(UNREADABLE, "unreadable date")
+    if day <= _last_day(today.year, today.month) and day >= today.day:
+        return _ok(date(today.year, today.month, day))
+    year, month = today.year, today.month
+    while True:
+        year, month = _add_months(date(year, month, 1), 1)
+        if day <= _last_day(year, month):
+            break
+    result = date(year, month, day)
+    return _ask(
+        f"'{m.group(0).strip()}' of this month has passed or does not exist. Did you mean {format_date(result)}?",
+        "next month",
+        DateChoice("next month", result),
+    )
 
 
 def _numeric(m: re.Match, today: date) -> ParsedDate:
@@ -401,6 +611,11 @@ _CATALOGUE = (
     (_NUMERIC_RE, _numeric),
     (_MONTH_DAY_RE, _month_name),
     (_DAY_MONTH_RE, _month_name),
+    (_YEAR_MONTH_DAY_RE, _month_name),
+    (_TYPO_MONTH_DAY_RE, _misspelled),
+    (_TYPO_DAY_MONTH_RE, _misspelled),
+    (_TYPO_YEAR_MONTH_DAY_RE, _misspelled),
+    (_THE_DAY_RE, _the_day),
     (_IN_RE, _relative),
     (_FROM_RE, _relative),
     (_DAY_AFTER_RE, _day_after_tomorrow),

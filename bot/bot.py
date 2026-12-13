@@ -20,7 +20,7 @@ from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
 from chrono_engine.canonical import ParsedTime, Status, TzPolicy
-from chrono_engine.dates import AMOUNT_RE, UNIT_WORDS, find_date, format_date
+from chrono_engine.dates import UNIT_WORDS, find_date, format_date, looks_like_month, unread_date_part
 from chrono_engine.dst import OccurrenceStatus, next_occurrence_utc, resolve_weekly_occurrence
 from chrono_engine.parser import parse_time
 
@@ -228,8 +228,8 @@ def plan_reminder(text: str, default_tz: str, now_utc: datetime) -> Plan:
     leftover = _unread_date_part(stripped, match)
     if leftover is not None:
         return Plan(
-            f"❓ I didn't understand '{leftover}'. Write it like 'in 3 days' or '3 days from now', "
-            "or give a date like 2028.06.02.",
+            f"❓ I didn't understand '{leftover}'. Write the date like 2028.06.02, 14 December 2026 "
+            "or 'in 3 days'.",
             "ask",
             reasons=("unclear date",),
         )
@@ -254,21 +254,25 @@ def plan_reminder(text: str, default_tz: str, now_utc: datetime) -> Plan:
 
 
 def _unread_date_part(text: str, match) -> str | None:
-    """Safety net, so a reminder is never set for the wrong day: an amount
-    like "172 days" still in the message, or a lone "days"/"weeks" right
-    next to the date, means part of the date was not read."""
+    """Safety net, so a reminder is never set for the wrong day: a date
+    part still in the message (see chrono_engine.dates.unread_date_part),
+    or a lone "days"/"weeks" or a month-like word right next to the date,
+    means part of the date was not read."""
     if match is None:
         before, after = text, ""
     else:
         before, after = text[:match.start], text[match.end:]
-    amount = AMOUNT_RE.search(f"{before} {after}")
-    if amount is not None:
-        return amount.group(0)
+    unread = unread_date_part(f"{before} {after}")
+    if unread is not None:
+        return unread
     if match is not None:
-        neighbours = before.split()[-1:] + after.split()[:1]
-        for word in neighbours:
-            if word.strip(_PUNCTUATION).lower() in UNIT_WORDS:
-                return word.strip(_PUNCTUATION)
+        after_words = after.split()
+        if after_words and after_words[0].lower() == "of":
+            after_words = after_words[1:]  # "the 14th of Dez"
+        for word in before.split()[-1:] + after_words[:1]:
+            word = word.strip(_PUNCTUATION)
+            if word.lower() in UNIT_WORDS or looks_like_month(word):
+                return word
     return None
 
 
