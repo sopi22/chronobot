@@ -1,0 +1,121 @@
+# How many users can chronobot carry for free?
+
+chronobot runs on three free services: Vercel (the code), Upstash Redis (the
+saved reminders) and cron-job.org (the check every minute). Telegram sends
+the messages. I wanted to know how far this goes before it breaks or costs
+money.
+
+All limits below come from the official pages, read on **13 December 2026**.
+Limits change, so check the pages again before you trust a number.
+
+## The free limits
+
+| Service | Limit | Page |
+|---|---|---|
+| Vercel Hobby | 1,000,000 function calls a month | vercel.com/docs/plans/hobby |
+| Vercel Hobby | 4 hours of Active CPU a month, 360 GB-hours of memory | vercel.com/docs/plans/hobby |
+| Vercel Hobby | 100 GB Fast Data Transfer a month | vercel.com/docs/plans/hobby |
+| Vercel Hobby | a function may run 300 seconds at most | vercel.com/docs/functions/limitations |
+| Vercel Hobby | over the limit, Vercel can **pause** the project (error 503), and it does not come back on its own | vercel.com/docs/limits/fair-use-guidelines |
+| Upstash Redis free | 500,000 commands a month (no daily limit listed) | upstash.com/docs/redis/overall/billing |
+| Upstash Redis free | 250 MB of data (one table says 256 MB), 10 GB bandwidth a month | upstash.com/pricing/redis |
+| Upstash Redis free | 10 MB per request, 100 MB per record, one database | upstash.com/pricing/redis |
+| Upstash Redis free | over the limit, commands return an error | upstash.com/docs/redis/help/faq |
+| Upstash Redis free | a free database with **no requests for about 30 days is deleted** (warning emails at day 15 and day 22; they keep a backup) | upstash.com/docs/redis/help/faq |
+| cron-job.org | at most once a minute, 30 second timeout, reads 64 KB of the answer | cron-job.org/en/faq |
+| cron-job.org | a job is switched off after more than 25 failures | cron-job.org/en/faq |
+| Telegram | about 30 messages a second in total, about 1 a second in one chat, 20 a minute in a group | core.telegram.org/bots/faq |
+
+Upstash counts every command, also inside a pipeline or a Lua script (a
+script costs 1 plus 1 for each Redis call in it). So a script does not make
+the minute check cheaper.
+
+## What one user and one reminder cost
+
+I counted the calls in the code:
+
+| What happens | Vercel calls | Redis commands | Telegram messages |
+|---|---|---|---|
+| The minute check, nothing due | 1 | 1 (`ZRANGEBYSCORE`) | 0 |
+| A message that sets a reminder | 1 | 1 (`ZADD`) | 1 (the answer) |
+| A message that asks or refuses | 1 | 0 | 1 |
+| A reminder going off | 0 (it rides on the minute check) | 1 (`ZREM`) | 1 |
+
+- The minute check alone: 60 x 24 x 30 = **43,200** Vercel calls and 43,200
+  Redis commands a month, even with no users.
+- One reminder: 2 Redis commands (one to save it, one to take it out).
+- Storage: one saved reminder is a short JSON text, about 150 to 650 bytes
+  (the text can be up to 500 characters). 250 MB holds roughly 400,000 to
+  1,500,000 waiting reminders.
+- Reading the date and time takes about 0.07 ms of CPU per message on my
+  laptop. I could not measure Vercel's own Active CPU without touching the
+  live project. The real number is in the Vercel dashboard under Usage.
+
+## How many users
+
+Say an active user sends 4 messages a day and sets 2 reminders a day. That is
+about 120 messages and 60 reminders a month.
+
+- Upstash: (500,000 - 43,200) / (60 x 2) = about **3,800 users**.
+- Vercel calls: (1,000,000 - 43,200) / 120 = about 8,000 users.
+- Telegram: no problem at this size.
+
+So the free setup carries roughly **3,000 to 4,000 active users**, and
+Upstash's commands run out first. Light users cost much less. Vercel's Active
+CPU could be the real first limit, but I need the dashboard numbers to know.
+
+## Weak points I found
+
+1. **Many reminders in the same minute.** Before, one check sent at most 10
+   reminders, one after the other. 500 reminders at 09:00 would have needed
+   50 minutes.
+2. **One `ZREM` per reminder, one after the other.** 200 reminders meant 200
+   trips to Upstash in a row.
+3. **Telegram's limit.** Sending fast can hit "too many requests" (429). Before,
+   that reminder was lost.
+4. **The free database can be deleted.** The minute check keeps it alive. But
+   if cron-job.org switches the job off (more than 25 failures, for example
+   when Vercel is down) and nobody writes to the bot for about 30 days, Upstash
+   deletes the database with all reminders, even ones years ahead. I should
+   read cron-job.org's failure emails.
+5. **Vercel pauses the whole project** when a Hobby limit is passed. Then the
+   bot stops answering, not just the reminders.
+6. One time zone for everybody (`DEFAULT_TIMEZONE`).
+
+## What I changed (still free)
+
+- One check now handles up to **200** reminders instead of 10.
+- The `ZREM` calls go out at the same time, so 200 reminders cost about one
+  round trip instead of 200. Still one `ZREM` each, so a reminder is still
+  "popped, not peeked" and two checks at once can never send it twice. The
+  saved format in `chronobot:reminders` did not change.
+- Reminders are sent **25 at a time, with a 1 second pause** between groups.
+  That stays under Telegram's 30 a second. 200 reminders take about 8 seconds,
+  well inside cron-job.org's 30 seconds. More than 200 wait for the next
+  minute.
+- If Telegram says "too many requests", the reminder is put back and the next
+  check sends it, instead of losing it.
+- Reminders far ahead are safe in Redis: saving is a single `ZADD` with no
+  `EXPIRE`, and nothing trims the sorted set. A test checks this.
+
+## If it grows (prices read 13 December 2026)
+
+| Option | Price |
+|---|---|
+| Upstash pay as you go | $0.20 per 100,000 commands, storage $0.25 per GB, bandwidth free up to 200 GB |
+| Upstash fixed plans | 250 MB $10 a month, 1 GB $20, 5 GB $100 |
+| Vercel Pro | $20 a month with $20 of usage credit; extra function calls $0.60 per million |
+| cron-job.org | free. You can give a monthly donation (sustaining member), you choose the amount, no extra rights |
+| Telegram paid broadcast | 0.1 Stars per message above 30 a second, up to 1,000 a second. Needs a big Stars balance (the two Telegram pages say 10,000 and 100,000 Stars) |
+
+Example: 1 million Redis commands a month on pay as you go is about $2. I
+decide later if I need any of this. I signed up for nothing.
+
+## Repeating reminders ("every Monday")
+
+Not built yet. It would need a new kind of saved reminder that keeps the
+rule (weekday, time, time zone) instead of one moment. After each one goes
+off, the check would work out the next date with `chrono_engine/dst.py` and
+save it again, so 09:00 stays 09:00 across daylight saving. That costs one
+more Redis command each time it fires, and a way to stop it (for example a
+`/stop` command).

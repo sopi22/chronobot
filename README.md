@@ -12,15 +12,35 @@ You can try it on Telegram: **@ChronoSopiBot**
 ## What it can do
 
 - Understands many ways of writing a time: `5pm`, `17:00`, `1354`, `154pm`,
-  `noon`, `half past two`, `13.54`, `13h54`, and ship style like `1548H` or
-  `1548 LT`.
+  `noon`, `half past two`, `13.54`, `13h54`, and 24-hour military style like
+  `1548H` or `1548 LT`.
+- Understands dates too: `2028.06.02`, `2028-06-02`, `June 2, 2028`,
+  `2 June 2028`, `Jun 2`, `June 2nd`, `in 3 days`, `after 172 days`,
+  `4 days from now`, `2 weeks and 3 days from now`, `3 weeks from today`,
+  `in 6 months`, `next week`, `day after tomorrow`, `Monday`, `this Friday`
+  and `next Monday`.
+- Written dates in many shapes: `14DEC26`, `14-Dec-2026`, `Dec. 14th, '26`,
+  `the fourteenth of December`, `the 14th`. A misspelled month like
+  `decmber` gets a "did you mean 14 December?" question.
+- If part of a date is left that it cannot read, like `call mom 172 days`
+  or `14 Dez`, it asks instead of setting the reminder on the wrong day.
+- The date, the time and the reminder text can come in any order.
+  `study C# on June 2, 2028 at 9am`, `9am June 2, 2028 study` and
+  `2028.06.02 13:00 dentist` all work.
+- If a date is unclear, it asks. `2/6/2028` could be 2 June or 6 February,
+  so it shows both. It also asks when you say `next Friday`, when you give a
+  date with no time (it offers 09:00), when `June 2` has already passed this
+  year, and when you say something like `after 1pm` or `in the afternoon`.
+  Every choice comes as a ready line that you can copy and send back.
+- Rejects dates that do not exist, like `February 30` or
+  `February 29, 2027`, and dates that have already passed.
 - The reminder text can come before or after the time. `call mom at 5pm` and
   `5pm call mom` both work.
 - Understands `today` and `tomorrow`. If you say a time today that already
   passed, it tells you so. It does not move it to tomorrow without asking.
 - Rejects times that cannot exist, like `1354pm`.
-- Checks daylight saving time with real time zone data. If a time does not
-  exist on that day, or happens twice, it warns you.
+- Checks daylight saving time with real time zone data, also for dates far
+  ahead. If a time does not exist on that day, or happens twice, it asks you.
 - Sends the reminder as a new message when the time comes. You can have many
   reminders at once.
 
@@ -45,17 +65,38 @@ Bot:  ✅ 'wake me up' at 07:00 (Asia/Manila)
 
 (next morning)
 Bot:  ⏰ Reminder: wake me up
+
+You:  study C# on June 2, 2028 at 9am
+Bot:  ✅ 'study C#' on Fri 2 Jun 2028 at 09:00 (Asia/Manila)
+
+      I'll message you here the moment it's time.
+
+You:  call mom 2/6/2028 at 1pm
+Bot:  ❓ '2/6/2028' could be 2 June 2028 or 6 February 2028. Send one of these:
+  • call mom 2028-06-02 at 1300
+  • call mom 2028-02-06 at 1300
+
+(said on Monday 14 Dec 2026)
+You:  4 days from now after 1pm call mom
+Bot:  ❓ 'after 1pm' is not an exact time. Send this, or change the time:
+  • call mom 2026-12-18 at 1300
+
+You:  dentist February 30 at 9am
+Bot:  ❌ 30 February does not exist. Check the day.
 ```
+
+The ready lines use `0900` style for the time on purpose. To my bot `09:00`
+could still be 9 in the evening, but `0900` is always 24-hour time.
 
 ## How it is built
 
 | Part | What it does |
 |---|---|
-| `chrono_engine/` | Reads the time from the text. Only uses Python's standard library. |
+| `chrono_engine/` | Reads the time and the date from the text. Only uses Python's standard library. |
 | `bot/bot.py` | The Telegram bot for running on your own computer (long polling). |
 | `api/index.py` | The same bot as a small Flask function for Vercel (webhook). |
 | `reminders.py` | Saves reminders in Upstash Redis and sends them when they are due. |
-| `tests/` | 115 tests with pytest. |
+| `tests/` | 1056 tests with pytest. `tests/examples.txt` holds the example sentences, one per line, so I can add my own. |
 
 Made with Python 3.12, [python-telegram-bot](https://github.com/python-telegram-bot/python-telegram-bot) 21.6, Flask, httpx and tzdata.
 
@@ -147,6 +188,9 @@ two more things:
      value `Bearer <your CRON_SECRET>`.
 
 After that a reminder arrives within a minute of its time.
+
+How many users this free setup can carry, and what it would cost to grow,
+is in [CAPACITY.md](CAPACITY.md).
 
 ## Things I learned
 

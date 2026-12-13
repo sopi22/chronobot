@@ -1,0 +1,673 @@
+# chronobot example sentences
+#
+# One example per line:   sentence | expected
+# expected is one of:
+#   2028-06-02 09:00   the reminder is set for this date and time (in the zone in use)
+#   ASK: tag           the bot asks a question (and offers lines to send back)
+#   REFUSE: tag        the bot says no and explains
+#
+# ASK tags:    day/month order, which day, start or same day, next year, month end,
+#              time, am/pm, exact time, dst gap, dst overlap, unclear date,
+#              misspelled month, next month
+# REFUSE tags: no such date, past, unreadable date, two dates, too far,
+#              wrong day name, bad time, empty, too long
+#
+# "Now" is fixed by the test runner (tests/test_examples.py):
+#   Monday 14 December 2026, 10:00, time zone Asia/Manila.
+# A line "@zone America/New_York" switches the time zone for the lines below it.
+# A line "@now 2027-01-31 10:00" switches "now" for the lines below it
+# (used for the month-end rules and the written-dates group at the bottom).
+#
+# For every ASK line the runner also sends back each offered line and checks
+# that it sets a reminder with no more questions.
+# To add your own example: write a new line in the right group and run pytest.
+
+# 1. Exact dates. Every way of writing 2 June 2028, with a time, in different orders.
+dentist on 2028.06.02 at 1pm | 2028-06-02 13:00
+1 pm 2028.06.02 call mom | 2028-06-02 13:00
+2028.06.02 1:00 pm study C# | 2028-06-02 13:00
+pay the rent 2028.06.02 13:00 | 2028-06-02 13:00
+2028.06.02 remind me to take my medicine at 1300 | 2028-06-02 13:00
+dentist at 1300H on 2028.06.02 | 2028-06-02 13:00
+1300 LT call mom 2028.06.02 | 2028-06-02 13:00
+study C# on 2028-06-02 at 13.00 | 2028-06-02 13:00
+13h00 2028-06-02 pay the rent | 2028-06-02 13:00
+2028-06-02 1 p.m. remind me to take my medicine | 2028-06-02 13:00
+dentist on 2028/06/02 at 9am | 2028-06-02 09:00
+0900 2028/06/02 call mom | 2028-06-02 09:00
+2028/06/02 9:00 am study C# | 2028-06-02 09:00
+pay the rent on 2028-6-2 at 0900H | 2028-06-02 09:00
+half past nine am 2028-6-2 remind me to take my medicine | 2028-06-02 09:30
+2028-6-2 noon dentist | 2028-06-02 12:00
+call mom on June 2, 2028 at quarter to five pm | 2028-06-02 16:45
+1548H June 2, 2028 study C# | 2028-06-02 15:48
+June 2, 2028 1548 LT pay the rent | 2028-06-02 15:48
+remind me to take my medicine June 2, 2028 2359 | 2028-06-02 23:59
+June 2, 2028 dentist at midnight | 2028-06-02 00:00
+call mom at 1pm on June 2, 2028 | 2028-06-02 13:00
+1 pm study C# June 2, 2028 | 2028-06-02 13:00
+pay the rent on June 2 2028 at 1:00 pm | 2028-06-02 13:00
+13:00 June 2 2028 remind me to take my medicine | 2028-06-02 13:00
+June 2 2028 1300 dentist | 2028-06-02 13:00
+call mom on 2 June 2028 at 1300H | 2028-06-02 13:00
+1300 LT 2 June 2028 study C# | 2028-06-02 13:00
+2 June 2028 13.00 pay the rent | 2028-06-02 13:00
+remind me to take my medicine on 2nd June 2028 at 13h00 | 2028-06-02 13:00
+1 p.m. 2nd June 2028 dentist | 2028-06-02 13:00
+2nd June 2028 9am call mom | 2028-06-02 09:00
+study C# on Jun 2nd, 2028 at 0900 | 2028-06-02 09:00
+9:00 am Jun 2nd, 2028 pay the rent | 2028-06-02 09:00
+Jun 2nd, 2028 0900H remind me to take my medicine | 2028-06-02 09:00
+dentist on 2nd of June 2028 at half past nine am | 2028-06-02 09:30
+noon 2nd of June 2028 call mom | 2028-06-02 12:00
+2nd of June 2028 quarter to five pm study C# | 2028-06-02 16:45
+pay the rent on Fri 2 Jun 2028 at 1548H | 2028-06-02 15:48
+1548 LT Fri 2 Jun 2028 remind me to take my medicine | 2028-06-02 15:48
+Fri 2 Jun 2028 2359 dentist | 2028-06-02 23:59
+call mom on Friday, June 2, 2028 at midnight | 2028-06-02 00:00
+1pm Friday, June 2, 2028 study C# | 2028-06-02 13:00
+Friday, June 2, 2028 1 pm pay the rent | 2028-06-02 13:00
+remind me to take my medicine on JUNE 2, 2028 at 1:00 pm | 2028-06-02 13:00
+13:00 JUNE 2, 2028 dentist | 2028-06-02 13:00
+JUNE 2, 2028 1300 call mom | 2028-06-02 13:00
+study C# on june 2nd 2028 at 1300H | 2028-06-02 13:00
+1300 LT june 2nd 2028 pay the rent | 2028-06-02 13:00
+june 2nd 2028 13.00 remind me to take my medicine | 2028-06-02 13:00
+dentist on 2 Jun 2028 at 13h00 | 2028-06-02 13:00
+1 p.m. 2 Jun 2028 call mom | 2028-06-02 13:00
+2 Jun 2028 9am study C# | 2028-06-02 09:00
+pay the rent on 06/13/2028 at 0900 | 2028-06-13 09:00
+9:00 am 06/13/2028 remind me to take my medicine | 2028-06-13 09:00
+06/13/2028 0900H dentist | 2028-06-13 09:00
+
+# Every time shape with the same date, in three orders.
+dentist 2028.06.02 1pm | 2028-06-02 13:00
+1pm 2 June 2028 dentist | 2028-06-02 13:00
+dentist at 1pm on June 2, 2028 | 2028-06-02 13:00
+dentist 2028.06.02 1 pm | 2028-06-02 13:00
+1 pm 2 June 2028 dentist | 2028-06-02 13:00
+dentist at 1 pm on June 2, 2028 | 2028-06-02 13:00
+dentist 2028.06.02 1:00 pm | 2028-06-02 13:00
+1:00 pm 2 June 2028 dentist | 2028-06-02 13:00
+dentist at 1:00 pm on June 2, 2028 | 2028-06-02 13:00
+dentist 2028.06.02 13:00 | 2028-06-02 13:00
+13:00 2 June 2028 dentist | 2028-06-02 13:00
+dentist at 13:00 on June 2, 2028 | 2028-06-02 13:00
+dentist 2028.06.02 1300 | 2028-06-02 13:00
+1300 2 June 2028 dentist | 2028-06-02 13:00
+dentist at 1300 on June 2, 2028 | 2028-06-02 13:00
+dentist 2028.06.02 1300H | 2028-06-02 13:00
+1300H 2 June 2028 dentist | 2028-06-02 13:00
+dentist at 1300H on June 2, 2028 | 2028-06-02 13:00
+dentist 2028.06.02 1300 LT | 2028-06-02 13:00
+1300 LT 2 June 2028 dentist | 2028-06-02 13:00
+dentist at 1300 LT on June 2, 2028 | 2028-06-02 13:00
+dentist 2028.06.02 13.00 | 2028-06-02 13:00
+13.00 2 June 2028 dentist | 2028-06-02 13:00
+dentist at 13.00 on June 2, 2028 | 2028-06-02 13:00
+dentist 2028.06.02 13h00 | 2028-06-02 13:00
+13h00 2 June 2028 dentist | 2028-06-02 13:00
+dentist at 13h00 on June 2, 2028 | 2028-06-02 13:00
+dentist 2028.06.02 1 p.m. | 2028-06-02 13:00
+1 p.m. 2 June 2028 dentist | 2028-06-02 13:00
+dentist at 1 p.m. on June 2, 2028 | 2028-06-02 13:00
+dentist 2028.06.02 9am | 2028-06-02 09:00
+9am 2 June 2028 dentist | 2028-06-02 09:00
+dentist at 9am on June 2, 2028 | 2028-06-02 09:00
+dentist 2028.06.02 0900 | 2028-06-02 09:00
+0900 2 June 2028 dentist | 2028-06-02 09:00
+dentist at 0900 on June 2, 2028 | 2028-06-02 09:00
+dentist 2028.06.02 9:00 am | 2028-06-02 09:00
+9:00 am 2 June 2028 dentist | 2028-06-02 09:00
+dentist at 9:00 am on June 2, 2028 | 2028-06-02 09:00
+dentist 2028.06.02 0900H | 2028-06-02 09:00
+0900H 2 June 2028 dentist | 2028-06-02 09:00
+dentist at 0900H on June 2, 2028 | 2028-06-02 09:00
+dentist 2028.06.02 half past nine am | 2028-06-02 09:30
+half past nine am 2 June 2028 dentist | 2028-06-02 09:30
+dentist at half past nine am on June 2, 2028 | 2028-06-02 09:30
+dentist 2028.06.02 noon | 2028-06-02 12:00
+noon 2 June 2028 dentist | 2028-06-02 12:00
+dentist at noon on June 2, 2028 | 2028-06-02 12:00
+dentist 2028.06.02 quarter to five pm | 2028-06-02 16:45
+quarter to five pm 2 June 2028 dentist | 2028-06-02 16:45
+dentist at quarter to five pm on June 2, 2028 | 2028-06-02 16:45
+dentist 2028.06.02 1548H | 2028-06-02 15:48
+1548H 2 June 2028 dentist | 2028-06-02 15:48
+dentist at 1548H on June 2, 2028 | 2028-06-02 15:48
+dentist 2028.06.02 1548 LT | 2028-06-02 15:48
+1548 LT 2 June 2028 dentist | 2028-06-02 15:48
+dentist at 1548 LT on June 2, 2028 | 2028-06-02 15:48
+dentist 2028.06.02 2359 | 2028-06-02 23:59
+2359 2 June 2028 dentist | 2028-06-02 23:59
+dentist at 2359 on June 2, 2028 | 2028-06-02 23:59
+dentist 2028.06.02 midnight | 2028-06-02 00:00
+midnight 2 June 2028 dentist | 2028-06-02 00:00
+dentist at midnight on June 2, 2028 | 2028-06-02 00:00
+
+# Number dates work whatever words are around them.
+2028.06.02 13:00 dentist | 2028-06-02 13:00
+dentist 2028.06.02 13:00 | 2028-06-02 13:00
+dentist, 2028.06.02, 13:00 | 2028-06-02 13:00
+remind me: 2028.06.02 13:00 dentist | 2028-06-02 13:00
+13:00 2028.06.02 | 2028-06-02 13:00
+2028.06.02 13:00 | 2028-06-02 13:00
+2028.06.02 at 13:00 dentist with Dr. Cruz | 2028-06-02 13:00
+dentist (2028.06.02 13:00) | 2028-06-02 13:00
+DENTIST 2028.06.02 13:00 | 2028-06-02 13:00
+please, on 2028.06.02 at 13:00, dentist | 2028-06-02 13:00
+remind me to study C# on June 2, 2028 at 9am | 2028-06-02 09:00
+9am June 2, 2028 study | 2028-06-02 09:00
+put the report on my desk on June 2, 2028 at 5pm | 2028-06-02 17:00
+2028-06-02 at 1300 meet at the cafe | 2028-06-02 13:00
+take 2 pills 2028.06.02 at 0800 | 2028-06-02 08:00
+call mom, 2028.06.02 13:00, about the trip | 2028-06-02 13:00
+
+# 2. Slash and dot dates. One number over 12 means only one reading.
+13/6/2028 at 0900 dentist | 2028-06-13 09:00
+6/13/2028 at 0900 dentist | 2028-06-13 09:00
+13.06.2028 0900 dentist | 2028-06-13 09:00
+31/12/2028 0900 party | 2028-12-31 09:00
+12/31/2028 0900 party | 2028-12-31 09:00
+6/6/2028 at 1pm gym | 2028-06-06 13:00
+25-12-2027 0800 church | 2027-12-25 08:00
+Fri 2/6/2028 at 1pm call mom | 2028-06-02 13:00
+20/12 at 1pm call mom | 2026-12-20 13:00
+12/20 at 1pm call mom | 2026-12-20 13:00
+# Both numbers 12 or under: the bot asks which is the day.
+call mom 2/6/2028 at 1pm | ASK: day/month order
+2/6/2028 call mom 1pm | ASK: day/month order
+02/06 call mom at 1pm | ASK: day/month order
+02/06/2028 | ASK: day/month order
+1/2/2027 at 0900 dentist | ASK: day/month order
+dentist 3.4.2027 at 0900 | ASK: day/month order
+dentist 3-4-2027 0900 | ASK: day/month order
+11/12/2027 at 1pm | ASK: day/month order
+12/11/2027 1300 x | ASK: day/month order
+5/7 at 1300 gym | ASK: day/month order
+
+# 3. Relative dates (today is Monday 14 Dec 2026).
+call mom today at 5pm | 2026-12-14 17:00
+today 5pm call mom | 2026-12-14 17:00
+call mom at 5pm today | 2026-12-14 17:00
+call mom tomorrow at 1pm | 2026-12-15 13:00
+call mom at 1pm tomorrow | 2026-12-15 13:00
+wake me up at 7am tomorrow | 2026-12-15 07:00
+tomorrow 0700 wake up | 2026-12-15 07:00
+Tomorrow at 7am, wake up | 2026-12-15 07:00
+day after tomorrow 9am gym | 2026-12-16 09:00
+gym the day after tomorrow at 0900 | 2026-12-16 09:00
+in 3 days at 1pm call mom | 2026-12-17 13:00
+call mom in three days 1300 | 2026-12-17 13:00
+4 days from now at 1300 call mom | 2026-12-18 13:00
+call mom 4 days from now 1pm | 2026-12-18 13:00
+3 weeks from today 9am dentist | 2027-01-04 09:00
+dentist in 2 weeks at 0800 | 2026-12-28 08:00
+in a week 1pm call mom | 2026-12-21 13:00
+in one week at 1pm call mom | 2026-12-21 13:00
+in an hour | REFUSE: bad time
+in 6 months at 9am dentist | 2027-06-14 09:00
+in 2 years at 9am renew passport | 2028-12-14 09:00
+in 18 months 0900 x | 2028-06-14 09:00
+in 12 days at 9am x | 2026-12-26 09:00
+in 3 weeks 9am x | 2027-01-04 09:00
+in 1 year at 0900 x | 2027-12-14 09:00
+in twelve months at 0900 x | 2027-12-14 09:00
+in 100 days at 0900 x | 2027-03-24 09:00
+in 0 days at 5pm x | 2026-12-14 17:00
+in 30 years at 0900 x | 2056-12-14 09:00
+next week at 9am team meeting | 2026-12-21 09:00
+team meeting next week 0900 | 2026-12-21 09:00
+next month at 9am pay rent | ASK: start or same day
+pay rent next month | ASK: start or same day
+next year at 9am x | ASK: start or same day
+call mom at 9am today | REFUSE: past
+today 9am call mom | REFUSE: past
+call mom yesterday at 5pm | REFUSE: past
+
+# Amounts of time: 'in', 'after', 'from now', 'later', and several amounts joined by 'and' or a comma.
+call mom after 172 days at 1300 | 2027-06-04 13:00
+call mom after 172 days 1pm | 2027-06-04 13:00
+after 172 days call mom at 1300 | 2027-06-04 13:00
+dentist 2 weeks and 3 days from now at 1500 | 2026-12-31 15:00
+remind me 2 weeks and 3 days from now at 1500 dentist | 2026-12-31 15:00
+after 3 days at 0900 x | 2026-12-17 09:00
+after 1 day at 0900 x | 2026-12-15 09:00
+after two months at 0900 x | 2027-02-14 09:00
+after a week at 1pm x | 2026-12-21 13:00
+2 days later at 0900 x | 2026-12-16 09:00
+a week later at 0900 x | 2026-12-21 09:00
+one month later at 0900 x | 2027-01-14 09:00
+three years later at 0900 x | 2029-12-14 09:00
+5 days from today at 0900 x | 2026-12-19 09:00
+in 365 days at 0900 x | 2027-12-14 09:00
+in 1 year, 2 months and 5 days at 0900 x | 2028-02-19 09:00
+1 year, 2 months, and 5 days later at 0900 x | 2028-02-19 09:00
+in 2 weeks, 3 days at 0900 x | 2026-12-31 09:00
+in 1 week and 1 day at 0900 x | 2026-12-22 09:00
+in 1 month and 2 weeks at 0900 x | 2027-01-28 09:00
+after an hour | REFUSE: bad time
+# Safety net: an amount of days/weeks/months/years the bot could not read. It asks, it never guesses the day.
+call mom 172 days at 1300 | ASK: unclear date
+call mom 3 days tomorrow at 1300 | ASK: unclear date
+take pills for 5 days starting tomorrow at 0900 | ASK: unclear date
+call mom days in 3 weeks at 0900 | ASK: unclear date
+call mom 2 weeks at 0900 | ASK: unclear date
+gym two months June 2 2028 at 0900 | ASK: unclear date
+
+# 4. Day names (today is Monday 14 Dec 2026).
+#    'Friday' = the next Friday. 'this Friday' = the coming one, today counts.
+#    'next Friday' asks (coming one or the one after), except said on a Friday.
+Friday at 1pm call mom | 2026-12-18 13:00
+call mom on Friday at 1pm | 2026-12-18 13:00
+Fri 1pm call mom | 2026-12-18 13:00
+this Friday 1pm call mom | 2026-12-18 13:00
+call mom this Fri at 1300 | 2026-12-18 13:00
+Wednesday 0900 dentist | 2026-12-16 09:00
+wed 0900 dentist | 2026-12-16 09:00
+Tues 1pm x | 2026-12-15 13:00
+Tuesday at 1pm x | 2026-12-15 13:00
+Thurs 1pm x | 2026-12-17 13:00
+thu at 1pm x | 2026-12-17 13:00
+Thursday 1pm x | 2026-12-17 13:00
+Saturday at 1pm x | 2026-12-19 13:00
+this sat 1pm x | 2026-12-19 13:00
+on sat at 1pm x | 2026-12-19 13:00
+Sunday 0900 church | 2026-12-20 09:00
+church on sun 0900 | 2026-12-20 09:00
+this Monday at 5pm x | 2026-12-14 17:00
+this Monday at 9am x | REFUSE: past
+next Monday 5pm x | 2026-12-21 17:00
+gym next Monday 0800 | 2026-12-21 08:00
+Monday at 5pm x | ASK: which day
+mon 5pm x | ASK: which day
+next Friday at 1pm call mom | ASK: which day
+call mom next Friday | ASK: which day
+next Tuesday at 1pm x | ASK: which day
+next tue 1pm x | ASK: which day
+next Sunday 0900 church | ASK: which day
+next sat at 1pm x | ASK: which day
+watch the sun rise at 0600 | 2026-12-15 06:00
+
+# 5. A date with no time: the bot asks, and offers 09:00.
+dentist June 2, 2028 | ASK: time
+2028.06.02 dentist | ASK: time
+call mom tomorrow | ASK: time
+call mom on Friday | ASK: time
+in 3 days call mom | ASK: time
+call mom next week | ASK: time
+4 days from now | ASK: time
+2028-06-02 | ASK: time
+call mom this Friday | ASK: time
+pay rent in 6 months | ASK: time
+call mom today | ASK: time
+on 2 June 2028, renew passport | ASK: time
+# A day/month question with no time asks both, and offers every pair.
+02/06 call mom | ASK: day/month order
+call mom next Friday | ASK: time
+
+# 6. Month and day with no year.
+Dec 20 at 1pm party | 2026-12-20 13:00
+December 14 at 5pm x | 2026-12-14 17:00
+Dec 31 at 2359 new year | 2026-12-31 23:59
+20 December 0900 x | 2026-12-20 09:00
+December 14 at 9am x | REFUSE: past
+# Already passed this year: the bot offers next year.
+dentist June 2 at 9am | ASK: next year
+9am June 2 study | ASK: next year
+Jun 2nd 1300 x | ASK: next year
+2nd of June at 0900 x | ASK: next year
+Jan 1 at 0000 new year | ASK: next year
+December 13 at 5pm x | ASK: next year
+Sept 5 0900 x | ASK: next year
+sep 5 0900 x | ASK: next year
+Feb 29 at 9am leap day | ASK: next year
+March 1 0900 x | ASK: next year
+
+# 7. Vague times: the bot asks for an exact time and offers one.
+#    after/before 1pm offers 13:00; morning 09:00, afternoon 13:00, evening 18:00, tonight 20:00.
+call mom after 1pm | ASK: exact time
+4 days from now after 1pm call mom | ASK: exact time
+4 days from now, after 1pm, call mom | ASK: exact time
+after 1pm 4 days from now call mom | ASK: exact time
+call mom before noon tomorrow | ASK: exact time
+dentist 2028-06-02 in the morning | ASK: exact time
+June 2, 2028 in the afternoon dentist | ASK: exact time
+call mom tonight | ASK: exact time
+call mom this evening | ASK: exact time
+call mom in the evening | ASK: exact time
+tomorrow in the morning gym | ASK: exact time
+call mom after 5 | ASK: exact time
+call mom before 0900 on Friday | ASK: exact time
+call mom this afternoon | ASK: exact time
+Friday in the evening call mom | ASK: exact time
+# An exact time wins over a vague one.
+call mom tonight at 9pm | 2026-12-14 21:00
+call mom after 1pm at 3pm | 2026-12-14 15:00
+tomorrow morning at 7am gym | 2026-12-15 07:00
+call mom after 25 | REFUSE: bad time
+
+# 8. A clock time that could be morning or evening: the bot asks.
+call mom 2028-06-02 at 5 | ASK: am/pm
+June 2, 2028 at 154 x | ASK: am/pm
+tomorrow 5 call mom | ASK: am/pm
+2028.06.02 at 9:00 dentist | ASK: am/pm
+half past two June 2 2028 | ASK: am/pm
+
+# 9. Dates that do not exist.
+dentist February 30 at 9am | REFUSE: no such date
+dentist June 31 at 9am | REFUSE: no such date
+February 29, 2027 at 0900 | REFUSE: no such date
+2027-02-29 0900 x | REFUSE: no such date
+April 31 2028 0900 | REFUSE: no such date
+31/04/2028 0900 | REFUSE: no such date
+2100-02-29 at 0900 | REFUSE: no such date
+45 June 2028 0900 | REFUSE: no such date
+# Leap years work.
+February 29, 2028 at 9am leap day | 2028-02-29 09:00
+29 Feb 2032 0900 | 2032-02-29 09:00
+2028-02-28 at 2359 x | 2028-02-28 23:59
+# Dates in the past.
+dentist 2025-06-02 at 9am | REFUSE: past
+June 2, 2020 at 0900 | REFUSE: past
+June 2 2000 | REFUSE: past
+2026-12-13 at 1pm | REFUSE: past
+2026-12-14 at 0900 x | REFUSE: past
+1/2/2026 at 0900 | REFUSE: past
+# Dates I cannot read: the bot says "I didn't get the date. Try 2028.06.02."
+dentist 2/6/28 | REFUSE: unreadable date
+2028.13.45 dentist | REFUSE: unreadable date
+dentist June 2:30 | REFUSE: unreadable date
+June 2028 dentist | REFUSE: unreadable date
+32/13/2028 x | REFUSE: unreadable date
+00/00/2028 x | REFUSE: unreadable date
+1.2.3 x | REFUSE: unreadable date
+June 0 2028 0900 | REFUSE: unreadable date
+# Other refusals.
+June 2 and June 3 dentist | REFUSE: two dates
+tomorrow or Friday 1pm | REFUSE: two dates
+in 200 years | REFUSE: too far
+3000-01-01 at 0900 | REFUSE: too far
+in 50000 days | REFUSE: too far
+Mon 2 Jun 2028 at 0900 | REFUSE: wrong day name
+June 2 2028 at 25:00 | REFUSE: bad time
+2028-06-02 at 1354pm | REFUSE: bad time
+
+# 10. Time-only messages work as before (no date: today, or tomorrow if the time has passed).
+call mom at 1pm | 2026-12-14 13:00
+5pm call mom | 2026-12-14 17:00
+call mom at 9am | 2026-12-15 09:00
+13:54 | 2026-12-14 13:54
+1354 | 2026-12-14 13:54
+13.54 | 2026-12-14 13:54
+13h54 | 2026-12-14 13:54
+call mom at 1548H | 2026-12-14 15:48
+1548 LT | 2026-12-14 15:48
+noon | 2026-12-14 12:00
+midnight | 2026-12-15 00:00
+half past two pm call mom | 2026-12-14 14:30
+10:24am remind me to call Sophie | 2026-12-14 10:24
+9:30am remind me | 2026-12-15 09:30
+154 | ASK: am/pm
+call mom at 154 | ASK: am/pm
+1354pm | REFUSE: bad time
+hello | REFUSE: bad time
+25:00 | REFUSE: bad time
+call May 5pm | REFUSE: bad time
+
+# 11. Around the end of the year.
+2026-12-31 at 2359 x | 2026-12-31 23:59
+2027-01-01 at 0000 x | 2027-01-01 00:00
+Jan 1, 2027 at 0001 x | 2027-01-01 00:01
+in 3 weeks at 0900 x | 2027-01-04 09:00
+31 December 2027 2359 | 2027-12-31 23:59
+in 18 days at 0900 | 2027-01-01 09:00
+
+# 12. Daylight saving, in a zone that has it. Times below are New York time.
+#     2027: clocks jump forward on 14 March (02:00 -> 03:00), go back on 7 November (02:00 -> 01:00).
+@zone America/New_York
+call 2027-03-14 at 0230 | ASK: dst gap
+call March 14, 2027 at 2:30 am | ASK: dst gap
+call 2027-03-14 at 0330 | 2027-03-14 03:30
+call 2027-03-14 at 0159 | 2027-03-14 01:59
+call 2027-03-14 at 2:30pm | 2027-03-14 14:30
+call 2027-11-07 at 0130 | ASK: dst overlap
+call 2027-11-07 at 1:30 am | ASK: dst overlap
+call 2027-11-07 at 0230 | 2027-11-07 02:30
+call 2027-11-07 at 0030 | 2027-11-07 00:30
+call July 4, 2027 at 1pm | 2027-07-04 13:00
+call January 4, 2027 at 1pm | 2027-01-04 13:00
+Sunday at 2:30am x | 2026-12-20 02:30
+call mom tomorrow at 1pm | 2026-12-15 13:00
+@zone Asia/Manila
+
+# 13. Month ends. These need another "now": 31 January 2027, then 29 February 2028.
+@now 2027-01-31 10:00
+pay rent in 1 month at 0900 | ASK: month end
+in one month 0900 x | ASK: month end
+in 2 months at 0900 x | 2027-03-31 09:00
+in 3 months at 0900 x | ASK: month end
+next month at 0900 x | ASK: start or same day
+in 1 year at 0900 x | 2028-01-31 09:00
+tomorrow at 0900 x | 2027-02-01 09:00
+after 1 month at 0900 x | ASK: month end
+in 1 month and 2 days at 0900 x | ASK: month end
+2 months later at 0900 x | 2027-03-31 09:00
+@now 2028-02-29 10:00
+in 1 year at 0900 x | ASK: month end
+in 4 years at 0900 x | 2032-02-29 09:00
+in 1 month at 0900 x | 2028-03-29 09:00
+tomorrow at 0900 x | 2028-03-01 09:00
+@now 2026-12-14 10:00
+
+# 15. Written dates, every form. "Now" here is Sunday 13 Dec 2026, 10:00.
+#     The full sweep of all combinations is in tests/test_date_sweep.py.
+@now 2026-12-13 10:00
+# Day forms: 14, 14th, 14 th, fourteenth, the 14th, the fourteenth.
+exam 14 December at 0900 | 2026-12-14 09:00
+14th December 0900 exam | 2026-12-14 09:00
+exam at 0900 on 14 th December | 2026-12-14 09:00
+0900 exam fourteenth December room B | 2026-12-14 09:00
+on the 14th of December, exam at 9am | 2026-12-14 09:00
+exam the fourteenth of December at 0900 | 2026-12-14 09:00
+fourteenth of december 0900 exam | 2026-12-14 09:00
+exam at 0900 on 14th of Dec | 2026-12-14 09:00
+0900 exam December 14 room B | 2026-12-14 09:00
+on December 14th, exam at 9am | 2026-12-14 09:00
+exam December 14 th at 0900 | 2026-12-14 09:00
+December the 14th 0900 exam | 2026-12-14 09:00
+exam at 0900 on December fourteenth | 2026-12-14 09:00
+0900 exam December the fourteenth room B | 2026-12-14 09:00
+# Month forms: full, 3 letters, with a dot, any case.
+on 14 Dec, exam at 9am | 2026-12-14 09:00
+exam 14 Dec. at 0900 | 2026-12-14 09:00
+14 dec 0900 exam | 2026-12-14 09:00
+exam at 0900 on 14 DEC | 2026-12-14 09:00
+0900 exam 14 DECEMBER room B | 2026-12-14 09:00
+on 14 december, exam at 9am | 2026-12-14 09:00
+exam Dec 14 at 0900 | 2026-12-14 09:00
+Dec. 14 0900 exam | 2026-12-14 09:00
+exam at 0900 on dec 14 | 2026-12-14 09:00
+0900 exam DEC 14 room B | 2026-12-14 09:00
+on DECEMBER 14, exam at 9am | 2026-12-14 09:00
+exam december 14th at 0900 | 2026-12-14 09:00
+Dec. 14th 0900 exam | 2026-12-14 09:00
+# Separators: space, -, /, ., nothing.
+exam at 0900 on 14-Dec | 2026-12-14 09:00
+0900 exam 14/Dec room B | 2026-12-14 09:00
+on 14.Dec, exam at 9am | 2026-12-14 09:00
+exam 14Dec at 0900 | 2026-12-14 09:00
+14DEC 0900 exam | 2026-12-14 09:00
+exam at 0900 on Dec-14 | 2026-12-14 09:00
+0900 exam Dec/14 room B | 2026-12-14 09:00
+on Dec.14, exam at 9am | 2026-12-14 09:00
+exam Dec14 at 0900 | 2026-12-14 09:00
+# Years: 2026, '26, 26, with or without a comma.
+14 Dec 2026 0900 exam | 2026-12-14 09:00
+exam at 0900 on 14 Dec, 2026 | 2026-12-14 09:00
+0900 exam 14 Dec '26 room B | 2026-12-14 09:00
+on 14 Dec 26, exam at 9am | 2026-12-14 09:00
+exam 14-Dec-2026 at 0900 | 2026-12-14 09:00
+14-Dec-26 0900 exam | 2026-12-14 09:00
+exam at 0900 on 14/Dec/2026 | 2026-12-14 09:00
+0900 exam 14/Dec/26 room B | 2026-12-14 09:00
+on 14.Dec.2026, exam at 9am | 2026-12-14 09:00
+exam 14.Dec.26 at 0900 | 2026-12-14 09:00
+14DEC26 0900 exam | 2026-12-14 09:00
+exam at 0900 on 14DEC2026 | 2026-12-14 09:00
+0900 exam 14 December 2026 room B | 2026-12-14 09:00
+on 14th of December 2026, exam at 9am | 2026-12-14 09:00
+exam Dec 14 2026 at 0900 | 2026-12-14 09:00
+Dec 14, 2026 0900 exam | 2026-12-14 09:00
+exam at 0900 on Dec 14 '26 | 2026-12-14 09:00
+0900 exam Dec 14, '26 room B | 2026-12-14 09:00
+on Dec 14 26, exam at 9am | 2026-12-14 09:00
+exam Dec-14-2026 at 0900 | 2026-12-14 09:00
+Dec-14-26 0900 exam | 2026-12-14 09:00
+exam at 0900 on Dec/14/2026 | 2026-12-14 09:00
+0900 exam Dec.14.2026 room B | 2026-12-14 09:00
+on December 14th, 2026, exam at 9am | 2026-12-14 09:00
+exam December the 14th, 2026 at 0900 | 2026-12-14 09:00
+DEC 14 2026 0900 exam | 2026-12-14 09:00
+exam at 0900 on dec. 14, '26 | 2026-12-14 09:00
+0900 exam Mon 14 Dec 2026 room B | 2026-12-14 09:00
+on Monday, December 14, 2026, exam at 9am | 2026-12-14 09:00
+# Year first: Y-M-D with a month name.
+exam 2026-Dec-14 at 0900 | 2026-12-14 09:00
+2026 Dec 14 0900 exam | 2026-12-14 09:00
+exam at 0900 on 2026/Dec/14 | 2026-12-14 09:00
+0900 exam 2026.Dec.14 room B | 2026-12-14 09:00
+on 2026 December 14, exam at 9am | 2026-12-14 09:00
+exam 2026-december-14th at 0900 | 2026-12-14 09:00
+# Another year and month.
+21 March 2027 0900 exam | 2027-03-21 09:00
+exam at 0900 on 21st March 2027 | 2027-03-21 09:00
+0900 exam 21 st Mar 2027 room B | 2027-03-21 09:00
+on twenty-first of March 2027, exam at 9am | 2027-03-21 09:00
+exam twenty first March 2027 at 0900 | 2027-03-21 09:00
+twentyfirst of march 2027 0900 exam | 2027-03-21 09:00
+exam at 0900 on March 21, 2027 | 2027-03-21 09:00
+0900 exam Mar 21st '27 room B | 2027-03-21 09:00
+on 21-Mar-27, exam at 9am | 2027-03-21 09:00
+exam 21MAR27 at 0900 | 2027-03-21 09:00
+2027-Mar-21 0900 exam | 2027-03-21 09:00
+exam at 0900 on the 21st of March 2027 | 2027-03-21 09:00
+0900 exam March the twenty-first, 2027 room B | 2027-03-21 09:00
+# Already passed this year without a year: asks about next year.
+on 21 March, exam at 9am | ASK: next year
+exam March 21st at 0900 | ASK: next year
+twenty-first of March 0900 exam | ASK: next year
+exam at 0900 on 21-Mar | ASK: next year
+0900 exam the 21st of March room B | ASK: next year
+on Jan 1, exam at 9am | ASK: next year
+exam first of January at 0900 | ASK: next year
+# Every spelled-out day, first to thirty-first (January 2027).
+exam the first of January 2027 at 0900 | 2027-01-01 09:00
+exam the second of January 2027 at 0900 | 2027-01-02 09:00
+exam the third of January 2027 at 0900 | 2027-01-03 09:00
+exam the fourth of January 2027 at 0900 | 2027-01-04 09:00
+exam the fifth of January 2027 at 0900 | 2027-01-05 09:00
+exam the sixth of January 2027 at 0900 | 2027-01-06 09:00
+exam the seventh of January 2027 at 0900 | 2027-01-07 09:00
+exam the eighth of January 2027 at 0900 | 2027-01-08 09:00
+exam the ninth of January 2027 at 0900 | 2027-01-09 09:00
+exam the tenth of January 2027 at 0900 | 2027-01-10 09:00
+exam the eleventh of January 2027 at 0900 | 2027-01-11 09:00
+exam the twelfth of January 2027 at 0900 | 2027-01-12 09:00
+exam the thirteenth of January 2027 at 0900 | 2027-01-13 09:00
+exam the fourteenth of January 2027 at 0900 | 2027-01-14 09:00
+exam the fifteenth of January 2027 at 0900 | 2027-01-15 09:00
+exam the sixteenth of January 2027 at 0900 | 2027-01-16 09:00
+exam the seventeenth of January 2027 at 0900 | 2027-01-17 09:00
+exam the eighteenth of January 2027 at 0900 | 2027-01-18 09:00
+exam the nineteenth of January 2027 at 0900 | 2027-01-19 09:00
+exam the twentieth of January 2027 at 0900 | 2027-01-20 09:00
+exam the twenty-first of January 2027 at 0900 | 2027-01-21 09:00
+exam the twenty-second of January 2027 at 0900 | 2027-01-22 09:00
+exam the twenty third of January 2027 at 0900 | 2027-01-23 09:00
+exam the twentyfourth of January 2027 at 0900 | 2027-01-24 09:00
+exam the twenty-fifth of January 2027 at 0900 | 2027-01-25 09:00
+exam the twenty-sixth of January 2027 at 0900 | 2027-01-26 09:00
+exam the twenty-seventh of January 2027 at 0900 | 2027-01-27 09:00
+exam the twenty-eighth of January 2027 at 0900 | 2027-01-28 09:00
+exam the twenty-ninth of January 2027 at 0900 | 2027-01-29 09:00
+exam the thirtieth of January 2027 at 0900 | 2027-01-30 09:00
+exam the thirty-first of January 2027 at 0900 | 2027-01-31 09:00
+exam thirty-first of February 2027 at 0900 | REFUSE: no such date
+exam the thirtieth of February at 0900 | REFUSE: no such date
+# 'the 14th' alone: this month. Passed, or not in this month: asks about next month.
+exam the 14th at 0900 | 2026-12-14 09:00
+exam on the 20th at 0900 | 2026-12-20 09:00
+the 31st at 0900 party | 2026-12-31 09:00
+exam the fourteenth at 0900 | 2026-12-14 09:00
+exam the 13th at 1700 | 2026-12-13 17:00
+exam the 13th at 0900 | REFUSE: past
+exam the 5th at 0900 | ASK: next month
+exam the fifth at 0900 | ASK: next month
+exam on the 1st at 0900 | ASK: next month
+the 14th | ASK: time
+# Misspelled months: one letter missing, doubled or swapped. The bot asks "did you mean" with a ready line.
+exam 14 decmber 2027 at 0900 | ASK: misspelled month
+exam 14 deccember 2027 at 0900 | ASK: misspelled month
+exam 14 decmeber 2027 at 0900 | ASK: misspelled month
+exam 14 decembr 2027 at 0900 | ASK: misspelled month
+exam 14 janury 2027 at 0900 | ASK: misspelled month
+exam 14 janaury 2027 at 0900 | ASK: misspelled month
+exam 14 febuary 2027 at 0900 | ASK: misspelled month
+exam 14 feburary 2027 at 0900 | ASK: misspelled month
+exam 14 marhc 2027 at 0900 | ASK: misspelled month
+exam 14 mrach 2027 at 0900 | ASK: misspelled month
+exam 14 apirl 2027 at 0900 | ASK: misspelled month
+exam 14 aprli 2027 at 0900 | ASK: misspelled month
+exam 14 juen 2027 at 0900 | ASK: misspelled month
+exam 14 jnue 2027 at 0900 | ASK: misspelled month
+exam 14 jluy 2027 at 0900 | ASK: misspelled month
+exam 14 juyl 2027 at 0900 | ASK: misspelled month
+exam 14 agust 2027 at 0900 | ASK: misspelled month
+exam 14 augsut 2027 at 0900 | ASK: misspelled month
+exam 14 septmber 2027 at 0900 | ASK: misspelled month
+exam 14 sepetmber 2027 at 0900 | ASK: misspelled month
+exam 14 ocotber 2027 at 0900 | ASK: misspelled month
+exam 14 octobr 2027 at 0900 | ASK: misspelled month
+exam 14 novmber 2027 at 0900 | ASK: misspelled month
+exam 14 novemebr 2027 at 0900 | ASK: misspelled month
+exam 14 decmber at 0900 | ASK: misspelled month
+exam decmber 14 at 0900 | ASK: misspelled month
+exam fourteenth of decmber at 0900 | ASK: misspelled month
+exam 14-decmber-2027 0900 | ASK: misspelled month
+Decmber 14th, 2027 0900 exam | ASK: misspelled month
+exam 31 jnue 2027 at 0900 | REFUSE: no such date
+# Safety net: date words the bot could not read. It asks, it never sets today.
+exam 14 Dez at 0900 | ASK: unclear date
+exam Dez 14 at 0900 | ASK: unclear date
+exam 14. Dezember 2026 at 0900 | ASK: unclear date
+exam 14 Oktober at 0900 | ASK: unclear date
+exam 14 Juni 2027 at 0900 | ASK: unclear date
+exam 14 Mai at 0900 | ASK: unclear date
+exam fourteen december at 0900 | ASK: unclear date
+exam in december at 0900 | ASK: unclear date
+exam fourteenth at 0900 | ASK: unclear date
+exam 14th at 0900 | ASK: unclear date
+exam 14 Xyz 2026 at 0900 | ASK: unclear date
+exam the 14th of Dez at 0900 | ASK: unclear date
+exam '26 at 0900 | ASK: unclear date
+my 2nd exam at 9am | ASK: unclear date
+# Number dates where day and month are unclear still ask.
+exam 05/06 at 0900 | ASK: day/month order
+exam 5/6/2027 at 0900 | ASK: day/month order
+exam 05.06.2027 0900 | ASK: day/month order
+exam 05-06-2027 at 0900 | ASK: day/month order
+# Normal words next to numbers are left alone.
+pay 30 pesos at 5pm | 2026-12-13 17:00
+set 5 alarms at 6pm | 2026-12-13 18:00
+call Jan at 5pm | 2026-12-13 17:00
+call 3 times at 5pm | 2026-12-13 17:00
+the 5 kids at 5pm | 2026-12-13 17:00
+say hi to June at 5pm | 2026-12-13 17:00
+I may be late, call at 5pm | 2026-12-13 17:00
+@now 2026-12-14 10:00
+
+# 14. Empty and very long messages (the limit is 500 characters).
+ | REFUSE: empty
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx at 0900 | 2026-12-15 09:00
+call mom at 1pm and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake  | REFUSE: too long

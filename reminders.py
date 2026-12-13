@@ -13,6 +13,7 @@ Deliberately outside chrono_engine: this is Telegram-shaped storage
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from dataclasses import dataclass
@@ -25,9 +26,11 @@ _KEY = "chronobot:reminders"
 # cron-job.org gives up on a call after 30 seconds and emails a failure.
 # Every Redis call gets a short timeout, and one check handles at most
 # _MAX_PER_CHECK reminders (the rest wait for the next check, one minute
-# later), so a single check always finishes well inside that limit.
+# later). api/index.py sends 25 a second (Telegram allows about 30), so 200
+# reminders take about 8 seconds, well inside that limit. See CAPACITY.md.
 _HTTP_TIMEOUT = httpx.Timeout(5.0)
-_MAX_PER_CHECK = 10
+_HTTP_LIMITS = httpx.Limits(max_connections=20)
+_MAX_PER_CHECK = 200
 
 
 class RedisNotConfigured(RuntimeError):
@@ -83,25 +86,31 @@ async def pop_due_reminders(
     each from storage as it's read off -- a reminder is popped, not peeked,
     so a retried/overlapping check-reminders call can't double-send it.
     A reminder only counts as ours if ZREM actually removed it (returns 1);
-    if an overlapping call removed it first, that call sends it instead."""
+    if an overlapping call removed it first, that call sends it instead.
+    The ZREM calls go out at the same time, not one after another, so 200
+    due reminders cost about one round trip instead of 200. Upstash counts
+    one command per ZREM either way (a Lua script would be counted per
+    call inside it too, and costs more when only one reminder is due)."""
     url, token = _rest_config()
     now_utc = now_utc or datetime.now(timezone.utc)
 
-    async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+    async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT, limits=_HTTP_LIMITS) as client:
         raw_members = await _redis_command(
             client, url, token, "ZRANGEBYSCORE", _KEY, 0, now_utc.timestamp(), "LIMIT", 0, limit
+        ) or []
+        removed = await asyncio.gather(
+            *(_redis_command(client, url, token, "ZREM", _KEY, raw) for raw in raw_members)
         )
-        due: list[Reminder] = []
-        for raw in raw_members or []:
-            removed = await _redis_command(client, url, token, "ZREM", _KEY, raw)
-            if not removed:
-                continue
-            data = json.loads(raw)
-            due.append(
-                Reminder(
-                    chat_id=data["chat_id"],
-                    description=data["description"],
-                    fire_at_utc=datetime.fromisoformat(data["fire_at_utc"]),
-                )
+    due: list[Reminder] = []
+    for raw, was_removed in zip(raw_members, removed):
+        if not was_removed:
+            continue
+        data = json.loads(raw)
+        due.append(
+            Reminder(
+                chat_id=data["chat_id"],
+                description=data["description"],
+                fire_at_utc=datetime.fromisoformat(data["fire_at_utc"]),
             )
+        )
     return due

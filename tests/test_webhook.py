@@ -249,3 +249,74 @@ class TestCheckReminders:
             # claiming both went out.
             assert resp.get_json() == {"sent": 1}
             assert send.await_count == 2
+
+
+class TestDateMessages:
+    def test_date_and_time_schedule_that_exact_minute(self, client):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store,
+        ):
+            _post(client, "remind me to study C# on June 2, 2030 at 9am")
+            store.assert_awaited_once()
+            reminder = store.await_args.args[0]
+            assert reminder.description == "remind me to study C#"
+            assert reminder.fire_at_utc == datetime(2030, 6, 2, 9, 0, tzinfo=ZoneInfo("Asia/Manila"))
+            text = send.await_args.args[-1]
+            assert "on Sun 2 Jun 2030 at 09:00" in text
+            assert "I'll message you here" in text
+
+    def test_question_stores_nothing(self, client):
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store,
+        ):
+            _post(client, "call mom 2/6/2030 at 1pm")
+            store.assert_not_awaited()
+            text = send.await_args.args[-1]
+            assert "call mom 2030-06-02 at 1300" in text
+            assert "call mom 2030-02-06 at 1300" in text
+
+    def test_refusal_stores_nothing(self, client):
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store,
+        ):
+            _post(client, "dentist February 30 at 9am")
+            store.assert_not_awaited()
+            assert "does not exist" in send.await_args.args[-1]
+
+
+class TestSendingManyReminders:
+    def _due(self, count):
+        from datetime import datetime, timezone
+        from reminders import Reminder
+
+        return [Reminder(chat_id=i, description=f"r{i}", fire_at_utc=datetime.now(timezone.utc)) for i in range(count)]
+
+    def test_sends_in_groups_with_a_pause_between(self, client):
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.pop_due_reminders", new_callable=AsyncMock, return_value=self._due(60)),
+            patch("api.index.asyncio.sleep", new_callable=AsyncMock) as sleep,
+        ):
+            resp = client.post("/api/check-reminders", headers={"Authorization": "Bearer test-cron-secret"})
+        assert resp.get_json() == {"sent": 60}
+        assert send.await_count == 60
+        assert sleep.await_count == 2  # groups of 25, 25 and 10
+
+    def test_rate_limited_reminder_is_put_back(self, client):
+        from telegram.error import RetryAfter
+
+        due = self._due(2)
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock, side_effect=[RetryAfter(3), None]),
+            patch("api.index.reminders.pop_due_reminders", new_callable=AsyncMock, return_value=due),
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store,
+        ):
+            resp = client.post("/api/check-reminders", headers={"Authorization": "Bearer test-cron-secret"})
+        assert resp.get_json() == {"sent": 1}
+        store.assert_awaited_once_with(due[0])
