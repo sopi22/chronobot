@@ -19,8 +19,11 @@ You can try it on Telegram: **@ChronoSopiBot**
   `4 days from now`, `2 weeks and 3 days from now`, `3 weeks from today`,
   `in 6 months`, `next week`, `day after tomorrow`, `Monday`, `this Friday`
   and `next Monday`.
-- If part of a date is left that it cannot read, like `call mom 172 days`,
-  it asks instead of setting the reminder on the wrong day.
+- Written dates in many shapes: `14DEC26`, `14-Dec-2026`, `Dec. 14th, '26`,
+  `the fourteenth of December`, `the 14th`. A misspelled month like
+  `decmber` gets a "did you mean 14 December?" question.
+- If part of a date is left that it cannot read, like `call mom 172 days`
+  or `14 Dez`, it asks instead of setting the reminder on the wrong day.
 - The date, the time and the reminder text can come in any order.
   `study C# on June 2, 2028 at 9am`, `9am June 2, 2028 study` and
   `2028.06.02 13:00 dentist` all work.
@@ -93,7 +96,7 @@ could still be 9 in the evening, but `0900` is always 24-hour time.
 | `bot/bot.py` | The Telegram bot for running on your own computer (long polling). |
 | `api/index.py` | The same bot as a small Flask function for Vercel (webhook). |
 | `reminders.py` | Saves reminders in Upstash Redis and sends them when they are due. |
-| `tests/` | 648 tests with pytest. `tests/examples.txt` holds the example sentences, one per line, so I can add my own. |
+| `tests/` | 1056 tests with pytest. `tests/examples.txt` holds the example sentences, one per line, so I can add my own. |
 
 Made with Python 3.12, [python-telegram-bot](https://github.com/python-telegram-bot/python-telegram-bot) 21.6, Flask, httpx and tzdata.
 
