@@ -20,7 +20,7 @@ from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
 from chrono_engine.canonical import ParsedTime, Status, TzPolicy
-from chrono_engine.dates import find_date, format_date
+from chrono_engine.dates import AMOUNT_RE, UNIT_WORDS, find_date, format_date
 from chrono_engine.dst import OccurrenceStatus, next_occurrence_utc, resolve_weekly_occurrence
 from chrono_engine.parser import parse_time
 
@@ -223,10 +223,18 @@ def plan_reminder(text: str, default_tz: str, now_utc: datetime) -> Plan:
     tz = ZoneInfo(default_tz)
     now_local = now_utc.astimezone(tz)
     match = find_date(stripped, now_local.date())
+    if match is not None and match.parsed.status == Status.REJECT:
+        return _refusal(match.parsed.message, match.parsed.reason)
+    leftover = _unread_date_part(stripped, match)
+    if leftover is not None:
+        return Plan(
+            f"❓ I didn't understand '{leftover}'. Write it like 'in 3 days' or '3 days from now', "
+            "or give a date like 2028.06.02.",
+            "ask",
+            reasons=("unclear date",),
+        )
     rest = stripped
     if match is not None:
-        if match.parsed.status == Status.REJECT:
-            return _refusal(match.parsed.message, match.parsed.reason)
         rest = _cut(stripped, match.start, match.end)
     vague = _VAGUE_RE.search(rest)
 
@@ -243,6 +251,25 @@ def plan_reminder(text: str, default_tz: str, now_utc: datetime) -> Plan:
 
     description, time_result = _find_time(rest, default_tz)
     return _plan_with_date(stripped, description, match, vague, time_result, default_tz, now_local)
+
+
+def _unread_date_part(text: str, match) -> str | None:
+    """Safety net, so a reminder is never set for the wrong day: an amount
+    like "172 days" still in the message, or a lone "days"/"weeks" right
+    next to the date, means part of the date was not read."""
+    if match is None:
+        before, after = text, ""
+    else:
+        before, after = text[:match.start], text[match.end:]
+    amount = AMOUNT_RE.search(f"{before} {after}")
+    if amount is not None:
+        return amount.group(0)
+    if match is not None:
+        neighbours = before.split()[-1:] + after.split()[:1]
+        for word in neighbours:
+            if word.strip(_PUNCTUATION).lower() in UNIT_WORDS:
+                return word.strip(_PUNCTUATION)
+    return None
 
 
 def _plan_time_only(text: str, default_tz: str, now_utc: datetime) -> Plan:

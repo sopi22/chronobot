@@ -302,3 +302,20 @@ class TestRefuse:
         text = "x" * 484 + " call mom at 1pm"
         assert len(text) == 500
         assert plan_reminder(text, TZ, NOW).kind != "refuse"
+
+
+class TestSafetyNet:
+    @pytest.mark.parametrize(
+        "text, part",
+        [("call mom 172 days at 1300", "172 days"), ("call mom days in 3 weeks at 0900", "days")],
+    )
+    def test_unread_amount_asks_and_sets_nothing(self, text, part):
+        plan = plan_reminder(text, TZ, NOW)
+        assert (plan.kind, plan.reasons, plan.fire_at_utc) == ("ask", ("unclear date",), None)
+        assert f"I didn't understand '{part}'" in plan.reply
+
+    def test_the_two_phrases_from_review(self):
+        plan = plan_reminder("call mom after 172 days at 1300", TZ, NOW)
+        assert (_local(plan), plan.description) == ("2027-06-04 13:00", "call mom")
+        plan = plan_reminder("dentist 2 weeks and 3 days from now at 1500", TZ, NOW)
+        assert (_local(plan), plan.description) == ("2026-12-31 15:00", "dentist")

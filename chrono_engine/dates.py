@@ -8,8 +8,9 @@ What it reads:
   - exact dates: "2028.06.02", "2028-06-02", "June 2, 2028", "2 June 2028",
     "Jun 2", "June 2nd", "2nd of June", "2/6/2028", "02/06"
   - relative dates: "today", "tomorrow", "day after tomorrow", "in 3 days",
-    "4 days from now", "3 weeks from today", "in a week", "next week",
-    "next month", "next year"
+    "after 172 days", "4 days from now", "3 weeks from today", "2 days later",
+    "2 weeks and 3 days from now", "in 1 year, 2 months and 5 days",
+    "in a week", "next week", "next month", "next year"
   - day names: "Monday", "this Friday", "next Monday", "Mon", "Fri"
 
 Rules I decided (the tests in tests/examples.txt check every one):
@@ -151,8 +152,10 @@ _WD_LONG = (
     r"|saturday|sunday"
 )
 _WD_ANY = _WD_LONG + r"|sat|sun"
-_NUM = r"(?P<n>\d{1,6}|" + "|".join(_NUMBER_WORDS) + r")"
-_UNIT = r"(?P<unit>day|week|month|year)s?"
+_NUMBER = r"(?:\d{1,6}|" + "|".join(_NUMBER_WORDS) + r")"
+_AMOUNT = rf"{_NUMBER}\s+(?:day|week|month|year)s?\b"
+# One or more amounts: "3 days", "2 weeks and 3 days", "1 year, 2 months and 5 days".
+_DURATION = rf"(?P<dur>{_AMOUNT}(?:\s*(?:,\s*(?:and\s+)?|\s+and\s+){_AMOUNT})*)"
 # A number that is part of a date must not touch other digits, dots,
 # slashes or colons: this keeps clock times like "13.54" or "1548H" out.
 _START = r"(?<![\w./:-])"
@@ -175,8 +178,16 @@ _MONTH_DAY_RE = re.compile(rf"\b{_WD_PREFIX}(?P<mon>{_MON})\s+{_DAY}{_YEAR}{_END
 _DAY_MONTH_RE = re.compile(
     rf"{_START}{_WD_PREFIX}{_DAY}\s+(?:of\s+)?(?P<mon>{_MON}){_YEAR}{_END}", re.IGNORECASE
 )
-_IN_RE = re.compile(rf"\bin\s+{_NUM}\s+{_UNIT}\b", re.IGNORECASE)
-_FROM_RE = re.compile(rf"\b{_NUM}\s+{_UNIT}\s+from\s+(?:now|today)\b", re.IGNORECASE)
+_IN_RE = re.compile(rf"\b(?:in|after)\s+{_DURATION}", re.IGNORECASE)
+_FROM_RE = re.compile(rf"\b{_DURATION}\s+(?:from\s+(?:now|today)|later)\b", re.IGNORECASE)
+_AMOUNT_PART_RE = re.compile(rf"(?P<n>{_NUMBER})\s+(?P<unit>day|week|month|year)", re.IGNORECASE)
+
+# Used by the bot as a safety net: an amount of days/weeks/months/years
+# that is still in the message after the date was cut out was not read.
+# A plural unit word right next to the date is suspect too. The singular
+# words are left alone, because "new year" or "leap day" are normal text.
+AMOUNT_RE = re.compile(rf"\b{_AMOUNT}", re.IGNORECASE)
+UNIT_WORDS = frozenset({"days", "weeks", "months", "years"})
 _DAY_AFTER_RE = re.compile(r"\b(?:the\s+)?day\s+after\s+tomorrow\b", re.IGNORECASE)
 _TODAY_RE = re.compile(r"\b(?P<word>today|tomorrow|yesterday)\b", re.IGNORECASE)
 _NEXT_UNIT_RE = re.compile(r"\bnext\s+(?P<unit>week|month|year)\b", re.IGNORECASE)
@@ -285,28 +296,39 @@ def _numeric(m: re.Match, today: date) -> ParsedDate:
 
 
 def _relative(m: re.Match, today: date) -> ParsedDate:
-    n = _number(m.group("n"))
-    unit = m.group("unit").lower()
+    """"in 3 days", "after 2 months", "2 weeks and 3 days from now",
+    "1 year, 2 months and 5 days later". Months and years are added first,
+    then weeks and days."""
+    months = days = 0
+    for part in _AMOUNT_PART_RE.finditer(m.group("dur")):
+        n = _number(part.group("n"))
+        unit = part.group("unit").lower()
+        if unit in ("day", "week"):
+            days += n * (7 if unit == "week" else 1)
+        else:
+            months += n * (12 if unit == "year" else 1)
     limit = date(today.year + MAX_YEARS_AHEAD, 12, 31)
-    if unit in ("day", "week"):
-        days = n * (7 if unit == "week" else 1)
-        if days > (limit - today).days:
-            return _TOO_FAR
-        return _ok(today + timedelta(days=days))
-    months = n * (12 if unit == "year" else 1)
-    if months > MAX_YEARS_AHEAD * 12:
+    if months > MAX_YEARS_AHEAD * 12 or days > (limit - today).days:
         return _TOO_FAR
     year, month = _add_months(today, months)
     last = _last_day(year, month)
     if today.day <= last:
-        return _ok(date(year, month, today.day))
-    closest = date(year, month, last)
+        start = date(year, month, today.day)
+        if (limit - start).days < days:
+            return _TOO_FAR
+        return _ok(start + timedelta(days=days))
+    closest = date(year, month, last) + timedelta(days=days)
     return _ask(
         f"'{m.group(0).strip()}' lands on {today.day} {_MONTH_NAMES[month - 1]} {year}, which does not exist. "
-        f"The closest is the last day of {_MONTH_NAMES[month - 1]}, {format_date(closest)}.",
+        f"The closest is {_long_or_last(month, days)}, {format_date(closest)}.",
         "month end",
         DateChoice("last day of the month", closest),
     )
+
+
+def _long_or_last(month: int, days: int) -> str:
+    last = f"the last day of {_MONTH_NAMES[month - 1]}"
+    return last if not days else f"{last} plus {days} day{'s' if days != 1 else ''}"
 
 
 def _day_after_tomorrow(m: re.Match, today: date) -> ParsedDate:

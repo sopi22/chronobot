@@ -101,6 +101,22 @@ class TestRelativeDates:
         assert parsed.status == Status.NORMALIZED
         assert parsed.date == expected
 
+    @pytest.mark.parametrize(
+        "text, expected",
+        [
+            ("after 172 days", date(2027, 6, 4)),
+            ("2 weeks and 3 days from now", date(2026, 12, 31)),
+            ("in 1 year, 2 months and 5 days", date(2028, 2, 19)),
+            ("1 year, 2 months, and 5 days later", date(2028, 2, 19)),
+            ("after two months", date(2027, 2, 14)),
+            ("a week later", date(2026, 12, 21)),
+        ],
+    )
+    def test_amounts_joined_together(self, text, expected):
+        match = find_date(text, TODAY)
+        assert (match.start, match.end) == (0, len(text))
+        assert match.parsed.date == expected
+
     def test_month_end_overflow_offers_last_day(self):
         parsed = _date("in 1 month", today=date(2027, 1, 31))
         assert parsed.reason == "month end"

@@ -7,7 +7,7 @@
 #   REFUSE: tag        the bot says no and explains
 #
 # ASK tags:    day/month order, which day, start or same day, next year, month end,
-#              time, am/pm, exact time, dst gap, dst overlap
+#              time, am/pm, exact time, dst gap, dst overlap, unclear date
 # REFUSE tags: no such date, past, unreadable date, two dates, too far,
 #              wrong day name, bad time, empty, too long
 #
@@ -224,6 +224,36 @@ call mom at 9am today | REFUSE: past
 today 9am call mom | REFUSE: past
 call mom yesterday at 5pm | REFUSE: past
 
+# Amounts of time: 'in', 'after', 'from now', 'later', and several amounts joined by 'and' or a comma.
+call mom after 172 days at 1300 | 2027-06-04 13:00
+call mom after 172 days 1pm | 2027-06-04 13:00
+after 172 days call mom at 1300 | 2027-06-04 13:00
+dentist 2 weeks and 3 days from now at 1500 | 2026-12-31 15:00
+remind me 2 weeks and 3 days from now at 1500 dentist | 2026-12-31 15:00
+after 3 days at 0900 x | 2026-12-17 09:00
+after 1 day at 0900 x | 2026-12-15 09:00
+after two months at 0900 x | 2027-02-14 09:00
+after a week at 1pm x | 2026-12-21 13:00
+2 days later at 0900 x | 2026-12-16 09:00
+a week later at 0900 x | 2026-12-21 09:00
+one month later at 0900 x | 2027-01-14 09:00
+three years later at 0900 x | 2029-12-14 09:00
+5 days from today at 0900 x | 2026-12-19 09:00
+in 365 days at 0900 x | 2027-12-14 09:00
+in 1 year, 2 months and 5 days at 0900 x | 2028-02-19 09:00
+1 year, 2 months, and 5 days later at 0900 x | 2028-02-19 09:00
+in 2 weeks, 3 days at 0900 x | 2026-12-31 09:00
+in 1 week and 1 day at 0900 x | 2026-12-22 09:00
+in 1 month and 2 weeks at 0900 x | 2027-01-28 09:00
+after an hour | REFUSE: bad time
+# Safety net: an amount of days/weeks/months/years the bot could not read. It asks, it never guesses the day.
+call mom 172 days at 1300 | ASK: unclear date
+call mom 3 days tomorrow at 1300 | ASK: unclear date
+take pills for 5 days starting tomorrow at 0900 | ASK: unclear date
+call mom days in 3 weeks at 0900 | ASK: unclear date
+call mom 2 weeks at 0900 | ASK: unclear date
+gym two months June 2 2028 at 0900 | ASK: unclear date
+
 # 4. Day names (today is Monday 14 Dec 2026).
 #    'Friday' = the next Friday. 'this Friday' = the coming one, today counts.
 #    'next Friday' asks (coming one or the one after), except said on a Friday.
@@ -419,6 +449,9 @@ in 3 months at 0900 x | ASK: month end
 next month at 0900 x | ASK: start or same day
 in 1 year at 0900 x | 2028-01-31 09:00
 tomorrow at 0900 x | 2027-02-01 09:00
+after 1 month at 0900 x | ASK: month end
+in 1 month and 2 days at 0900 x | ASK: month end
+2 months later at 0900 x | 2027-03-31 09:00
 @now 2028-02-29 10:00
 in 1 year at 0900 x | ASK: month end
 in 4 years at 0900 x | 2032-02-29 09:00
