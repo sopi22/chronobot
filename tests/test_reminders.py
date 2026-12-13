@@ -88,3 +88,12 @@ def test_far_ahead_reminder_is_stored_with_no_expiry():
     name, key, score, member = calls[0]
     assert (name, key, score) == ("ZADD", "chronobot:reminders", far.timestamp())
     assert json.loads(member)["fire_at_utc"] == "2075-06-02T01:00:00+00:00"
+
+
+def test_a_big_burst_is_popped_and_each_one_checked():
+    members = [_member(i, f"r{i}") for i in range(150)]
+    command, calls = _fake_redis(members, [1] * 149 + [0])
+    with patch("reminders._redis_command", new=command):
+        due = _run()
+    assert len(due) == 149  # the last one was taken by another check
+    assert sum(1 for c in calls if c[0] == "ZREM") == 150

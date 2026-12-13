@@ -23,13 +23,20 @@ import os
 from datetime import datetime, timezone
 
 from flask import Flask, abort, request
+import httpx
 from telegram import Bot, Update
-from telegram.error import TelegramError
+from telegram.error import RetryAfter, TelegramError
+from telegram.request import HTTPXRequest
 
 import reminders
 from bot.bot import ABOUT_TEXT, START_TEXT, plan_reminder
 
 logger = logging.getLogger(__name__)
+
+# Telegram lets a bot send about 30 messages a second in total. Due
+# reminders go out 25 at a time, with a 1 second pause between groups.
+_SEND_BATCH = 25
+_BATCH_PAUSE_SECONDS = 1.0
 
 app = Flask(__name__)
 
@@ -84,27 +91,45 @@ def _check_reminders():
     if not hmac.compare_digest(_cron_credential() or "", os.environ["CRON_SECRET"]):
         abort(403)
 
-    bot = Bot(os.environ["TELEGRAM_BOT_TOKEN"])
+    # One connection per message in a group, so 25 sends at once do not
+    # queue for a single connection and time out.
+    bot = Bot(os.environ["TELEGRAM_BOT_TOKEN"], request=HTTPXRequest(connection_pool_size=_SEND_BATCH))
     sent = asyncio.run(_fire_due_reminders(bot))
     return {"sent": sent}, 200
 
 
 async def _fire_due_reminders(bot: Bot) -> int:
-    """Send every popped-due reminder, isolating failures per-reminder: one
-    bad send (blocked chat, transient Telegram API error) must not abort the
-    rest of the batch -- the reminder is already popped from storage by the
-    time send is attempted either way, so there's nothing to retry for it,
-    but *other* due reminders sharing this same check-reminders tick still
-    need to go out."""
+    """Send every popped-due reminder, 25 at a time, isolating failures
+    per-reminder: one bad send (blocked chat, transient Telegram API error)
+    must not abort the rest of the batch -- the reminder is already popped
+    from storage by the time send is attempted either way, but *other* due
+    reminders sharing this same check-reminders tick still need to go out."""
     due = await reminders.pop_due_reminders()
     sent = 0
-    for reminder in due:
-        try:
-            await bot.send_message(reminder.chat_id, f"⏰ Reminder: {reminder.description}")
-            sent += 1
-        except TelegramError:
-            logger.exception("Failed to send reminder to chat_id=%s", reminder.chat_id)
+    for start in range(0, len(due), _SEND_BATCH):
+        if start:
+            await asyncio.sleep(_BATCH_PAUSE_SECONDS)
+        results = await asyncio.gather(*(_send(bot, r) for r in due[start:start + _SEND_BATCH]))
+        sent += sum(results)
     return sent
+
+
+async def _send(bot: Bot, reminder: reminders.Reminder) -> bool:
+    try:
+        await bot.send_message(reminder.chat_id, f"⏰ Reminder: {reminder.description}")
+        return True
+    except RetryAfter:
+        # Telegram said "too many messages, wait": it was NOT sent, so put
+        # it back and the next check (one minute later) sends it.
+        logger.warning("Telegram rate limit for chat_id=%s, keeping the reminder for the next check", reminder.chat_id)
+        try:
+            await reminders.store_reminder(reminder)
+        except (httpx.HTTPError, RuntimeError):
+            logger.exception("Could not put back the reminder for chat_id=%s", reminder.chat_id)
+        return False
+    except TelegramError:
+        logger.exception("Failed to send reminder to chat_id=%s", reminder.chat_id)
+        return False
 
 
 async def _handle(update: Update, bot: Bot) -> None:

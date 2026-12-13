@@ -90,7 +90,7 @@ could still be 9 in the evening, but `0900` is always 24-hour time.
 | `bot/bot.py` | The Telegram bot for running on your own computer (long polling). |
 | `api/index.py` | The same bot as a small Flask function for Vercel (webhook). |
 | `reminders.py` | Saves reminders in Upstash Redis and sends them when they are due. |
-| `tests/` | 606 tests with pytest. `tests/examples.txt` holds the example sentences, one per line, so I can add my own. |
+| `tests/` | 609 tests with pytest. `tests/examples.txt` holds the example sentences, one per line, so I can add my own. |
 
 Made with Python 3.12, [python-telegram-bot](https://github.com/python-telegram-bot/python-telegram-bot) 21.6, Flask, httpx and tzdata.
 
@@ -182,6 +182,9 @@ two more things:
      value `Bearer <your CRON_SECRET>`.
 
 After that a reminder arrives within a minute of its time.
+
+How many users this free setup can carry, and what it would cost to grow,
+is in [CAPACITY.md](CAPACITY.md).
 
 ## Things I learned
 
