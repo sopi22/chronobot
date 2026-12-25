@@ -19,8 +19,9 @@ You can try it on Telegram: **@ChronoSopiBot**
   `4 days from now`, `2 weeks and 3 days from now`, `3 weeks from today`,
   `in 6 months`, `next week`, `day after tomorrow`, `Monday`, `this Friday`
   and `next Monday`.
-- Minutes and hours from now: `call mom in 20 minutes`, `in 2 hours`,
-  `in half an hour`, `in 1 hour and 30 minutes`, `45 mins from now`. It
+- Minutes and hours from now: `call mom in 20 minutes`, `in two hours`,
+  `in half an hour`, `in 1.5 hours`, `in 1 hour and 30 minutes`,
+  `45 mins from now`. It
   counts from the current minute, up to 7 days. If the same message also
   has a date or a clock time, it asks which one you mean.
 - Written dates in many shapes: `14DEC26`, `14-Dec-2026`, `Dec. 14th, '26`,

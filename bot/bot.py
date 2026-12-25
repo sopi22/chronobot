@@ -14,6 +14,7 @@ import os
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from fractions import Fraction
 from zoneinfo import ZoneInfo
 
 from telegram import Update
@@ -108,12 +109,24 @@ _VAGUE_RE = re.compile(
 )
 # "in 20 minutes", "after 2 hours", "in 1 hour and 30 minutes", "in half an
 # hour", "45 mins from now": a length of time from now, not a clock time.
+# The amount is digits ("20", "1.5") or a word from "a" and "one" to "ninety-nine".
+_ONES = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
+_TEENS = ("ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen")
+_WORD_AMOUNTS = {"a": 1, "an": 1}
+_WORD_AMOUNTS.update({word: n for n, word in enumerate(_ONES, start=1)})
+_WORD_AMOUNTS.update({word: n for n, word in enumerate(_TEENS, start=10)})
+for _n, _ten in enumerate(("twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"), start=2):
+    _WORD_AMOUNTS[_ten] = _n * 10
+    _WORD_AMOUNTS.update({f"{_ten} {word}": _n * 10 + i for i, word in enumerate(_ONES, start=1)})
+_AMOUNT_WORDS = "|".join(w.replace(" ", "[- ]") for w in sorted(_WORD_AMOUNTS, key=len, reverse=True))
+_AMOUNT = rf"(?:\d+(?:\.\d+)?\s*|(?:{_AMOUNT_WORDS})\s+)"
 _SPAN = (
-    r"(?:(?:\d+\s*|(?:an?|one)\s+)(?:hours?|hrs?)(?:\s+(?:and\s+)?\d+\s*(?:minutes?|mins?))?"
-    r"|(?:\d+\s*|(?:a|one)\s+)(?:minutes?|mins?)|half\s+an\s+hour)"
+    rf"(?:{_AMOUNT}(?:hours?|hrs?)(?:\s+(?:and\s+)?{_AMOUNT}(?:minutes?|mins?))?"
+    rf"|{_AMOUNT}(?:minutes?|mins?)|half\s+an\s+hour)"
 )
-_FROM_NOW_RE = re.compile(rf"\b(?:(?:in|after)\s+{_SPAN}|{_SPAN}\s+from\s+now)\b", re.IGNORECASE)
-_SPAN_PART_RE = re.compile(r"(\d+|an?|one)\s*(h|m)", re.IGNORECASE)
+# (?<![.,]) so the "5 hours" inside "1,5 hours from now" is not read alone.
+_FROM_NOW_RE = re.compile(rf"\b(?<![.,])(?:(?:in|after)\s+{_SPAN}|{_SPAN}\s+from\s+now)\b", re.IGNORECASE)
+_SPAN_PART_RE = re.compile(rf"(\d+(?:\.\d+)?|\b(?:{_AMOUNT_WORDS}))\s*(h|m)", re.IGNORECASE)
 MAX_FROM_NOW_MINUTES = 7 * 24 * 60
 _ON_BEFORE_DATE_RE = re.compile(r"\bon\s*$", re.IGNORECASE)
 _TIME_INTRO_WORDS = ("at", "on", "@")
@@ -235,13 +248,14 @@ def _plan_from_now(text: str, span: re.Match, default_tz: str, now_local: dateti
             "ask",
             reasons=("two times",),
         )
-    if "half" in phrase.lower():
-        minutes = 30
-    else:
-        minutes = sum(
-            (int(amount) if amount.isdigit() else 1) * (60 if unit.lower() == "h" else 1)
-            for amount, unit in _SPAN_PART_RE.findall(phrase)
-        )
+    half_an_hour = "half" in phrase.lower()
+    total = Fraction(30 if half_an_hour else 0)
+    for amount, unit in () if half_an_hour else _SPAN_PART_RE.findall(phrase):
+        if "." in amount and unit.lower() == "m":
+            return _refusal("I count whole minutes. Send it like 'in 3 minutes'.", "bad time")
+        number = _WORD_AMOUNTS.get(re.sub(r"[- ]+", " ", amount.lower())) or Fraction(amount)
+        total += number * (60 if unit.lower() == "h" else 1)
+    minutes = round(total)  # "1.5 hours" is 90 minutes; Fraction keeps very long numbers safe
     if minutes < 1:
         return _refusal("That is no time from now. Send at least 1 minute, like 'in 1 minute'.", "bad time")
     if minutes > MAX_FROM_NOW_MINUTES:

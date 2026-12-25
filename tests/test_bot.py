@@ -285,6 +285,15 @@ class TestFromNow:
         plan = plan_reminder("call mom at 5pm\nand dad at 6pm", TZ, NOW)
         assert plan.reply.splitlines()[1] == "  • call mom at 5pm and dad at 6pm 2026-12-14 at 1700"
 
+    def test_a_very_long_number_is_refused_not_a_crash(self):
+        plan = plan_reminder(f"call in {'9' * 300}.5 hours", TZ, NOW)
+        assert (plan.kind, plan.reasons) == ("refuse", ("too far",))
+
+    def test_part_of_a_decimal_is_not_read_alone(self):
+        # "1,5 hours from now" must never become "5 hours from now".
+        plan = plan_reminder("call in 1,5 hours from now", TZ, NOW)
+        assert (plan.kind, plan.fire_at_utc) == ("refuse", None)
+
     def test_no_text_still_sets_a_reminder(self):
         plan = plan_reminder("in 2 minutes", TZ, NOW)
         assert (plan.kind, _local(plan), plan.description) == ("set", "2026-12-14 10:02", "in 2 minutes")

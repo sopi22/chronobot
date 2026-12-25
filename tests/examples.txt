@@ -815,6 +815,20 @@ call in 168 hours | 2026-12-21 10:00
 pay 1500 in 2 hours | 2026-12-14 12:00
 dinner in Amin house in 2 hours | 2026-12-14 12:00
 IN 2 HOURS CALL MOM | 2026-12-14 12:00
+# The amount as a word, and hours with a decimal point.
+call mom in two hours | 2026-12-14 12:00
+call mom in twenty minutes | 2026-12-14 10:20
+in forty-five minutes stretch | 2026-12-14 10:45
+in forty five mins stretch | 2026-12-14 10:45
+in ninety minutes call | 2026-12-14 11:30
+in an hour and twenty minutes call | 2026-12-14 11:20
+call in 1.5 hours | 2026-12-14 11:30
+call 1.5 hours from now | 2026-12-14 11:30
+call in 0.5 hours | 2026-12-14 10:30
+call in 2.25 hrs 10 mins | 2026-12-14 12:25
+call in 2.5 minutes | REFUSE: bad time
+call in 0.001 hours | REFUSE: bad time
+call in 1,5 hours from now | REFUSE: bad time
 an hour from now call mom | 2026-12-14 11:00
 # Not mixed with a date or a clock time: the bot asks for one of them.
 call mom in 30 mins at 5pm | ASK: two times
