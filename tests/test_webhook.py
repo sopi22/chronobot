@@ -223,10 +223,9 @@ class TestCheckReminders:
             send.assert_not_awaited()
 
     def test_one_failed_send_does_not_block_the_rest_of_the_batch(self, client):
-        # A dead/blocked chat (or any transient Telegram API error) must not
-        # crash the whole check -- other due reminders sharing this tick
-        # still need to fire, and the reminder was already popped from
-        # storage either way, so there's nothing to retry for the failed one.
+        # A dead chat must not crash the whole check: other due reminders
+        # sharing this tick still need to fire. The dead one is not kept:
+        # trying again cannot help.
         from reminders import Reminder
         from datetime import datetime, timezone
         from telegram.error import BadRequest
@@ -242,6 +241,7 @@ class TestCheckReminders:
                 side_effect=[BadRequest("Chat not found"), None],
             ) as send,
             patch("api.index.reminders.pop_due_reminders", new_callable=AsyncMock, return_value=due),
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store,
         ):
             resp = self._hit(client)
             assert resp.status_code == 200
@@ -249,6 +249,7 @@ class TestCheckReminders:
             # claiming both went out.
             assert resp.get_json() == {"sent": 1}
             assert send.await_count == 2
+            store.assert_not_awaited()
 
 
 class TestDateMessages:
@@ -320,3 +321,67 @@ class TestSendingManyReminders:
             resp = client.post("/api/check-reminders", headers={"Authorization": "Bearer test-cron-secret"})
         assert resp.get_json() == {"sent": 1}
         store.assert_awaited_once_with(due[0])
+
+    @pytest.mark.parametrize("error_name", ["TimedOut", "NetworkError", "TelegramError"])
+    def test_a_passing_failure_keeps_the_reminder_for_the_next_check(self, client, error_name):
+        # The reminder is already out of storage when the send is tried. A
+        # time out or a network fault is not the reminder's fault: it goes
+        # back, and the next minute check sends it.
+        import telegram.error
+
+        error = getattr(telegram.error, error_name)("the line dropped")
+        due = self._due(2)
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock, side_effect=[error, None]),
+            patch("api.index.reminders.pop_due_reminders", new_callable=AsyncMock, return_value=due),
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store,
+        ):
+            resp = client.post("/api/check-reminders", headers={"Authorization": "Bearer test-cron-secret"})
+        assert resp.status_code == 200
+        assert resp.get_json() == {"sent": 1}
+        store.assert_awaited_once_with(due[0])
+
+    @pytest.mark.parametrize("error_name", ["Forbidden", "BadRequest"])
+    def test_blocked_bot_or_missing_chat_is_not_kept(self, client, error_name):
+        import telegram.error
+
+        error = getattr(telegram.error, error_name)("bot was blocked by the user")
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock, side_effect=[error, None]),
+            patch("api.index.reminders.pop_due_reminders", new_callable=AsyncMock, return_value=self._due(2)),
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store,
+        ):
+            resp = client.post("/api/check-reminders", headers={"Authorization": "Bearer test-cron-secret"})
+        assert resp.get_json() == {"sent": 1}
+        store.assert_not_awaited()
+
+    def test_a_reminder_that_keeps_failing_is_given_up_after_an_hour(self, client):
+        from datetime import datetime, timedelta, timezone
+        from reminders import Reminder
+        from telegram.error import RetryAfter, TimedOut
+
+        now = datetime.now(timezone.utc)
+        fresh = Reminder(chat_id=1, description="59 minutes late", fire_at_utc=now - timedelta(minutes=59))
+        old = Reminder(chat_id=2, description="61 minutes late", fire_at_utc=now - timedelta(minutes=61))
+        old_too = Reminder(chat_id=3, description="61 minutes late, rate limit", fire_at_utc=now - timedelta(minutes=61))
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock, side_effect=[TimedOut(), TimedOut(), RetryAfter(3)]),
+            patch("api.index.reminders.pop_due_reminders", new_callable=AsyncMock, return_value=[fresh, old, old_too]),
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store,
+        ):
+            resp = client.post("/api/check-reminders", headers={"Authorization": "Bearer test-cron-secret"})
+        assert resp.get_json() == {"sent": 0}
+        store.assert_awaited_once_with(fresh)
+
+    def test_storage_down_while_putting_back_does_not_stop_the_other_sends(self, client):
+        import httpx
+        from telegram.error import TimedOut
+
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock, side_effect=[TimedOut(), None]),
+            patch("api.index.reminders.pop_due_reminders", new_callable=AsyncMock, return_value=self._due(2)),
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock, side_effect=httpx.ConnectError("down")),
+        ):
+            resp = client.post("/api/check-reminders", headers={"Authorization": "Bearer test-cron-secret"})
+        assert resp.status_code == 200
+        assert resp.get_json() == {"sent": 1}
