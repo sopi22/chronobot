@@ -64,6 +64,10 @@ You can try it on Telegram: **@ChronoSopiBot**
 - If sending a reminder fails because of the network, it tries again at the
   next minute check, for up to one hour. It can happen that a reminder then
   comes twice. That is better than a reminder that never comes.
+- A reminder comes with three buttons: **Done**, **Snooze 10 min** and
+  **Tomorrow** (the same clock time, tomorrow). After a tap the message
+  says what happened and the buttons are gone, so one reminder cannot be
+  snoozed twice. On a reminder that is too old, the buttons say so.
 - `/pending` shows your waiting reminders, earliest first, ten on a page
   (`/pending 2` for the next page). `/cancel 2` removes number 2 and says
   which one it removed, with a ready line to set it again. Each chat sees
@@ -135,7 +139,7 @@ could still be 9 in the evening, but `0900` is always 24-hour time.
 | `bot/bot.py` | The Telegram bot for running on your own computer (long polling). |
 | `api/index.py` | The same bot as a small Flask function for Vercel (webhook). |
 | `reminders.py` | Saves reminders in Upstash Redis and sends them when they are due. |
-| `tests/` | 1324 tests with pytest. `tests/examples.txt` holds the example sentences, one per line, so I can add my own. |
+| `tests/` | 1348 tests with pytest. `tests/examples.txt` holds the example sentences, one per line, so I can add my own. |
 
 Made with Python 3.12, [python-telegram-bot](https://github.com/python-telegram-bot/python-telegram-bot) 21.6, Flask, httpx and tzdata.
 
