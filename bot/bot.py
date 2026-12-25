@@ -463,9 +463,9 @@ def plan_reminder(text: str, default_tz: str, now_utc: datetime) -> Plan:
 
     tz = ZoneInfo(default_tz)
     now_local = now_utc.astimezone(tz)
-    every = _EVERY_RE.search(stripped)
-    if every is not None:
-        return _plan_repeat(stripped, every, default_tz, now_local)
+    repeats = list(_EVERY_RE.finditer(stripped))
+    if repeats:
+        return _plan_repeat(stripped, repeats, default_tz, now_local)
     other_every = _OTHER_EVERY_RE.search(stripped)
     if other_every is not None:
         return _refusal(f"I do not repeat '{other_every.group(0)}'. {REPEAT_HOW_TEXT}", "repeat")
@@ -520,10 +520,18 @@ def plan_reminder(text: str, default_tz: str, now_utc: datetime) -> Plan:
     return _plan_with_date(stripped, description, match, vague, time_result, default_tz, now_local, others)
 
 
-def _plan_repeat(text: str, every: re.Match, default_tz: str, now_local: datetime) -> Plan:
+def _plan_repeat(text: str, repeats: list[re.Match], default_tz: str, now_local: datetime) -> Plan:
     """A repeating reminder ("take medicine every day at 8pm"). It needs
     one clear clock time. With a date, a second repeat, a second time or
-    "in 20 minutes" in the same message the bot asks for one of them."""
+    "in 20 minutes" in the same message the bot asks for one of them.
+
+    repeats: every repeat phrase found in the message as it was sent. A
+    phrase with "every" or "each" in it is the repeat; a "daily" beside it
+    is then a plain word of the text if the repeat is every day ("every day
+    at 8pm read the daily"), and a second repeat if it is not ("daily at
+    8am every Monday")."""
+    spelled_out = [m for m in repeats if not m.group(0).lower().startswith("daily")]
+    every = spelled_out[0] if spelled_out else repeats[0]
     phrase = " ".join(every.group(0).split())
     rest = " ".join((text[:every.start()].rstrip(" ,") + " " + text[every.end():].lstrip(" ,")).split())
     rest = rest.strip(_PUNCTUATION)
@@ -539,8 +547,13 @@ def _plan_repeat(text: str, every: re.Match, default_tz: str, now_local: datetim
         rule = f"m{day}"
     else:
         rule = "d"
+    # A second repeat is counted in the message as it was sent, not in what
+    # is left after the first one is cut out: cutting "every day" out of
+    # "test daily every day at 5am" puts "daily" next to the time, and it
+    # would then count as a repeat that was never there.
+    second_repeat = len(spelled_out) > 1 or (bool(spelled_out) and len(repeats) > len(spelled_out) and rule != "d")
     if (
-        _EVERY_RE.search(rest)
+        second_repeat
         or _OTHER_EVERY_RE.search(rest)
         or _FROM_NOW_RE.search(rest)
         or _VAGUE_RE.search(rest)
