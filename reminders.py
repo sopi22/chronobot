@@ -22,6 +22,8 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 
+from chrono_engine.dst import next_repeat_utc
+
 logger = logging.getLogger(__name__)
 
 # Two lists, both sorted by time, both holding the same JSON text for a
@@ -76,13 +78,20 @@ class Reminder:
     reminders with the same text and time two different entries, while the
     same message handled twice (Telegram sends it again after an error) is
     still one entry.
-    raw: the exact text it is stored as, kept so it can be removed again."""
+    raw: the exact text it is stored as, kept so it can be removed again.
+    repeat, clock, zone: only for a repeating reminder. The rule ("d",
+    "w0", "m15", see chrono_engine.dst.repeat_label), the clock time
+    "HH:MM" and the time zone it repeats in. Only the next time is ever
+    stored; pop_due_reminders stores the one after it."""
 
     chat_id: int
     description: str
     fire_at_utc: datetime
     message_id: int | None = None
     raw: str | None = None
+    repeat: str | None = None
+    clock: str | None = None
+    zone: str | None = None
 
 
 def _member(reminder: Reminder) -> str:
@@ -95,6 +104,8 @@ def _member(reminder: Reminder) -> str:
     }
     if reminder.message_id is not None:
         data["m"] = reminder.message_id
+    if reminder.repeat is not None:
+        data["r"], data["c"], data["z"] = reminder.repeat, reminder.clock, reminder.zone
     return json.dumps(data)
 
 
@@ -107,6 +118,27 @@ def _read(raw: str) -> Reminder:
         fire_at_utc=datetime.fromisoformat(data["fire_at_utc"]),
         message_id=data.get("m"),
         raw=raw,
+        repeat=data.get("r"),
+        clock=data.get("c"),
+        zone=data.get("z"),
+    )
+
+
+def _next_time(reminder: Reminder, now_utc: datetime) -> Reminder | None:
+    """The same repeating reminder at its next time after now, or None if
+    it does not repeat (or its rule cannot be read: then it is sent once
+    more and the fault is logged)."""
+    if reminder.repeat is None:
+        return None
+    try:
+        hour, minute = (int(part) for part in reminder.clock.split(":"))
+        when = next_repeat_utc(reminder.repeat, hour, minute, reminder.zone, now_utc)
+    except (ValueError, KeyError, AttributeError, TypeError, OSError):
+        logger.error("A repeating reminder of chat_id=%s has a rule that cannot be read: %.200r", reminder.chat_id, reminder.raw)
+        return None
+    return Reminder(
+        chat_id=reminder.chat_id, description=reminder.description, fire_at_utc=when,
+        message_id=reminder.message_id, repeat=reminder.repeat, clock=reminder.clock, zone=reminder.zone,
     )
 
 
@@ -217,6 +249,33 @@ async def _copy_old_reminders(client: httpx.AsyncClient, url: str, token: str) -
     await _redis_command(client, url, token, "SET", _MOVED_KEY, "1")
 
 
+async def _save_next_times(
+    client: httpx.AsyncClient, url: str, token: str, raw_members: list[str], now_utc: datetime
+) -> list[str]:
+    """For each due entry that repeats, store its next time in both lists.
+    Returns the entries whose next time could NOT be stored."""
+    async def save(raw: str) -> str | None:
+        try:
+            following = _next_time(_read(raw), now_utc)
+        except (ValueError, KeyError, TypeError):
+            return None  # not readable: pop_due_reminders drops and logs it
+        if following is None:
+            return None
+        member, score = _member(following), following.fire_at_utc.timestamp()
+        try:
+            await _redis_command(client, url, token, "ZADD", _KEY, score, member)
+        except (httpx.HTTPError, RuntimeError):
+            logger.exception("Could not save the next time of a repeating reminder for chat_id=%s", following.chat_id)
+            return raw
+        try:
+            await _redis_command(client, url, token, "ZADD", _USER_KEY.format(following.chat_id), score, member)
+        except (httpx.HTTPError, RuntimeError):
+            logger.exception("Next time saved, but not shown in /pending for chat_id=%s", following.chat_id)
+        return None
+
+    return [raw for raw in await asyncio.gather(*(save(raw) for raw in raw_members)) if raw is not None]
+
+
 async def pop_due_reminders(
     *, now_utc: datetime | None = None, limit: int = _MAX_PER_CHECK
 ) -> list[Reminder]:
@@ -236,6 +295,13 @@ async def pop_due_reminders(
         raw_members = await _redis_command(
             client, url, token, "ZRANGEBYSCORE", _KEY, 0, now_utc.timestamp(), "LIMIT", 0, limit
         ) or []
+        # A repeating reminder: save its next time BEFORE this one is taken
+        # out. If the function stops in between, one reminder is missed but
+        # the series goes on. Saving the same next time twice (two checks at
+        # once) changes nothing. If the next time cannot be saved, this one
+        # stays in storage and the next check tries again.
+        kept_back = set(await _save_next_times(client, url, token, raw_members, now_utc))
+        raw_members = [raw for raw in raw_members if raw not in kept_back]
         removed = await asyncio.gather(
             *(_redis_command(client, url, token, "ZREM", _KEY, raw) for raw in raw_members),
             return_exceptions=True,

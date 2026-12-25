@@ -64,6 +64,13 @@ You can try it on Telegram: **@ChronoSopiBot**
 - If sending a reminder fails because of the network, it tries again at the
   next minute check, for up to one hour. It can happen that a reminder then
   comes twice. That is better than a reminder that never comes.
+- Repeating reminders: `take medicine every day at 8pm`,
+  `gym every Monday 0900`, `pay rent every 15th at 9am`. The clock time
+  stays the same when the clocks change for daylight saving. `/pending`
+  marks them "(every day)" and shows the next time; `/cancel` stops the
+  whole series. Monthly ones go up to the 28th, so every month has the
+  day. Repeats it does not do (`every 2 weeks`, `every weekday`,
+  `every hour`) are refused with a message, never set as one reminder.
 - A reminder comes with three buttons: **Done**, **Snooze 10 min** and
   **Tomorrow** (the same clock time, tomorrow). After a tap the message
   says what happened and the buttons are gone, so one reminder cannot be
@@ -139,7 +146,7 @@ could still be 9 in the evening, but `0900` is always 24-hour time.
 | `bot/bot.py` | The Telegram bot for running on your own computer (long polling). |
 | `api/index.py` | The same bot as a small Flask function for Vercel (webhook). |
 | `reminders.py` | Saves reminders in Upstash Redis and sends them when they are due. |
-| `tests/` | 1348 tests with pytest. `tests/examples.txt` holds the example sentences, one per line, so I can add my own. |
+| `tests/` | 1416 tests with pytest. `tests/examples.txt` holds the example sentences, one per line, so I can add my own. |
 
 Made with Python 3.12, [python-telegram-bot](https://github.com/python-telegram-bot/python-telegram-bot) 21.6, Flask, httpx and tzdata.
 

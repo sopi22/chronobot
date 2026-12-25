@@ -792,3 +792,45 @@ class TestButtons:
             resp = _post_update(client, self._tap("snooze:1798333200"))
         assert resp.status_code == 200
         store.assert_awaited_once()
+
+
+class TestRepeating:
+    def test_a_repeating_reminder_is_stored_with_its_rule_clock_and_zone(self, client, own_zone):
+        own_zone.return_value = "Europe/Oslo"
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store,
+        ):
+            _post(client, "take medicine every day at 8pm")
+        saved = store.await_args.args[0]
+        assert (saved.description, saved.repeat, saved.clock, saved.zone) == ("take medicine", "d", "20:00", "Europe/Oslo")
+        assert send.await_args.args[-1].startswith("🔁 'take medicine' every day at 20:00 (Europe/Oslo).")
+
+    def test_a_single_reminder_is_stored_without_them(self, client):
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock),
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store,
+        ):
+            _post(client, "call mom tomorrow at 5pm")
+        saved = store.await_args.args[0]
+        assert (saved.repeat, saved.clock, saved.zone) == (None, None, None)
+
+    def test_pending_and_cancel_show_the_series(self, client):
+        from datetime import datetime, timezone
+
+        import reminders
+
+        series = reminders.Reminder(
+            999, "take medicine", datetime(2027, 6, 3, 12, 0, tzinfo=timezone.utc), message_id=1, raw="raw",
+            repeat="d", clock="20:00", zone="Asia/Manila",
+        )
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.list_reminders", new_callable=AsyncMock, return_value=[series]),
+            patch("api.index.reminders.cancel_reminder", new_callable=AsyncMock, return_value=True),
+        ):
+            _post(client, "/pending")
+            _post(client, "/cancel 1")
+        listed, cancelled = (call.args[-1] for call in send.await_args_list)
+        assert "  1. take medicine (every day)" in listed
+        assert cancelled.startswith("Cancelled: 'take medicine', every day at 20:00 (Asia/Manila). It will not come again.")

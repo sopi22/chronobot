@@ -40,6 +40,7 @@ I counted the calls in the code:
 | A message that sets a reminder | 1 | 3 (`GET` the chat's time zone, `ZADD` into the shared list and into the chat's own list) | 1 (the answer) |
 | A message that asks or refuses | 1 | 1 (`GET` the chat's time zone) | 1 |
 | A reminder going off | 0 (it rides on the minute check) | 2 (`ZREM` from both lists) | 1 |
+| A repeating reminder going off | 0 | 4 (`ZADD` its next time into both lists, then `ZREM` this one from both) | 1 |
 | `/pending` | 1 | 3 (`GET` the time zone, `GET` the "old ones copied" mark, `ZRANGE` the chat's list) | 1 |
 | `/cancel 2` | 1 | 5 (the 3 of `/pending`, then `ZREM` from both lists) | 1 |
 | `/timezone Oslo` | 1 | 2 (`GET` the old zone, `SET` the new one) | 1 |

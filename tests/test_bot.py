@@ -594,6 +594,73 @@ class TestButtons:
         assert "Sun 1 Nov 2026 at 09:00 (America/New_York)" in text
 
 
+class TestRepeating:
+    def test_a_repeating_reminder_says_so_and_carries_its_rule(self):
+        plan = plan_reminder("take medicine every day at 8pm", TZ, NOW)
+        assert plan.reply == (
+            "🔁 'take medicine' every day at 20:00 (Asia/Manila). First on Mon 14 Dec 2026.\n"
+            "/pending shows it, /cancel stops it."
+        )
+        assert (plan.kind, _local(plan), plan.description) == ("set", "2026-12-14 20:00", "take medicine")
+        assert plan.repeat == ("d", 20, 0, "Asia/Manila")
+
+    @pytest.mark.parametrize(
+        "text, rule",
+        [
+            ("gym every Monday at 0900", ("w0", 9, 0, TZ)),
+            ("run every sun 0600", ("w6", 6, 0, TZ)),
+            ("pay rent every 15th at 9am", ("m15", 9, 0, TZ)),
+            ("bills on the 5th of every month at 10am", ("m5", 10, 0, TZ)),
+            ("call home every Sunday at 7pm UTC", ("w6", 19, 0, "UTC")),
+        ],
+    )
+    def test_the_rules(self, text, rule):
+        assert plan_reminder(text, TZ, NOW).repeat == rule
+
+    def test_a_reminder_that_does_not_repeat_carries_no_rule(self):
+        assert plan_reminder("call every client at 5pm", TZ, NOW).repeat is None
+        assert plan_reminder("daily standup at 9am", TZ, NOW).repeat is None
+
+    def test_no_time_asks_and_its_line_sets_the_series(self):
+        plan = plan_reminder("water plants every day", TZ, NOW)
+        assert (plan.kind, plan.reasons, plan.fire_at_utc) == ("ask", ("time",), None)
+        line = plan.reply.splitlines()[-1].strip()[2:]
+        assert line == "water plants every day at 0900"
+        again = plan_reminder(line, TZ, NOW)
+        assert (again.kind, again.repeat, again.description) == ("set", ("d", 9, 0, TZ), "water plants")
+
+    def test_open_am_pm_asks_with_both_series(self):
+        plan = plan_reminder("gym every monday at 9", TZ, NOW)
+        assert plan.reasons == ("am/pm",)
+        assert plan.reply.splitlines()[1:] == ["  • gym every Monday at 0900", "  • gym every Monday at 2100"]
+
+    @pytest.mark.parametrize("text", ["every 31st at 9am", "every 2 weeks at 9am", "every other day at 9am", "every weekday at 9am"])
+    def test_a_repeat_it_does_not_do_is_refused_and_sets_nothing(self, text):
+        plan = plan_reminder(text, TZ, NOW)
+        assert (plan.kind, plan.reasons, plan.fire_at_utc, plan.repeat) == ("refuse", ("repeat",), None, None)
+
+    def test_every_2_weeks_names_what_it_read(self):
+        assert "'every 2 weeks'" in plan_reminder("gym every 2 weeks at 9am", TZ, NOW).reply
+
+    def test_pending_marks_the_ones_that_repeat(self):
+        from bot.bot import pending_reply
+
+        when = datetime(2026, 12, 14, 20, 0, tzinfo=ZoneInfo(TZ))
+        reply = pending_reply([(when, "take medicine", "d"), (when, "call mom", None), (when, "old style")], TZ)
+        assert reply.splitlines()[2:5] == ["  1. take medicine (every day)", "  2. call mom", "  3. old style"]
+
+    def test_cancelling_a_series_says_it_stops_and_its_line_sets_it_again(self):
+        from bot.bot import cancelled_reply
+
+        when = datetime(2026, 12, 14, 20, 0, tzinfo=ZoneInfo(TZ))
+        reply = cancelled_reply(when, "take medicine", TZ, ("d", "20:00", TZ))
+        assert reply.splitlines()[0] == "Cancelled: 'take medicine', every day at 20:00 (Asia/Manila). It will not come again."
+        again = plan_reminder(reply.splitlines()[-1].strip()[2:], TZ, NOW)
+        assert (again.repeat, again.description) == (("d", 20, 0, TZ), "take medicine")
+        utc = cancelled_reply(when, "call home", TZ, ("w6", "19:00", "UTC"))
+        assert plan_reminder(utc.splitlines()[-1].strip()[2:], TZ, NOW).repeat == ("w6", 19, 0, "UTC")
+
+
 class TestEveryMessageGetsAnAnswer:
     """The local bot (long-polling) answers as the online one does."""
 

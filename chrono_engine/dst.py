@@ -17,7 +17,7 @@ silently guessed; both are surfaced so the caller can CLARIFY.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from enum import Enum
 from zoneinfo import ZoneInfo
 
@@ -81,3 +81,46 @@ def resolve_weekly_occurrence(local_date: date, hour: int, minute: int, tz_name:
         )
 
     return ResolvedOccurrence(OccurrenceStatus.OK, instant_utc=utc_fold0)
+
+
+def repeat_label(rule: str) -> str:
+    """'d' -> 'every day', 'w0' -> 'every Monday', 'm15' -> 'every 15th'.
+    Raises ValueError for anything else."""
+    kind, number = rule[:1], rule[1:]
+    if rule == "d":
+        return "every day"
+    if kind == "w" and number in ("0", "1", "2", "3", "4", "5", "6"):
+        return "every " + ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")[int(number)]
+    if kind == "m" and number.isdigit() and 1 <= int(number) <= 28:
+        day = int(number)
+        ending = "th" if 11 <= day <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(day % 10, "th")
+        return f"every {day}{ending}"
+    raise ValueError(f"not a repeat rule: {rule!r}")
+
+
+def next_repeat_utc(rule: str, hour: int, minute: int, tz_name: str, after_utc: datetime) -> datetime:
+    """The next time a repeating reminder is due, strictly after after_utc.
+
+    The series is a clock time in a zone (see the top of this file), so
+    "every day at 09:00" stays 09:00 on the wall when the clocks change.
+    A day on which that clock time is skipped or happens twice still gets
+    one reminder: the zone data turns it into one moment (the later clock
+    time for a skipped one, the first of the two for a repeated one).
+    Monthly rules go up to the 28th, so every month has the day."""
+    repeat_label(rule)  # ValueError for a rule that is not one
+    tz = ZoneInfo(tz_name)
+    day = after_utc.astimezone(tz).date()
+    for _ in range(63):  # at most two months of days are looked at
+        fits = rule == "d" or (rule[0] == "w" and day.weekday() == int(rule[1:])) or (
+            rule[0] == "m" and day.day == int(rule[1:])
+        )
+        if fits:
+            occurrence = resolve_weekly_occurrence(day, hour, minute, tz_name)
+            if occurrence.status == OccurrenceStatus.OK:
+                instant = occurrence.instant_utc
+            else:
+                instant = datetime(day.year, day.month, day.day, hour, minute, tzinfo=tz).astimezone(_UTC)
+            if instant > after_utc:
+                return instant
+        day += timedelta(days=1)
+    raise ValueError(f"no next time found for {rule!r}")
