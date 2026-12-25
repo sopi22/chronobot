@@ -81,7 +81,10 @@ def _cron_credential() -> str | None:
 
 
 def _webhook():
-    if request.headers.get("X-Telegram-Bot-Api-Secret-Token") != os.environ["WEBHOOK_SECRET_TOKEN"]:
+    # compare_digest, as for the cron secret: the time it takes does not
+    # tell a guesser how much of the secret was right.
+    given = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    if not hmac.compare_digest(given.encode(), os.environ["WEBHOOK_SECRET_TOKEN"].encode()):
         abort(403)
 
     bot = Bot(os.environ["TELEGRAM_BOT_TOKEN"])
@@ -102,7 +105,7 @@ def _check_reminders():
     schedule by an external trigger (e.g. cron-job.org), since Vercel's own
     Hobby-plan cron jobs only run once a day, nowhere near precise enough
     for "message me at 5pm"."""
-    if not hmac.compare_digest(_cron_credential() or "", os.environ["CRON_SECRET"]):
+    if not hmac.compare_digest((_cron_credential() or "").encode(), os.environ["CRON_SECRET"].encode()):
         abort(403)
 
     # One connection per message in a group, so 25 sends at once do not

@@ -54,6 +54,14 @@ class TestSecretTokenGuard:
         resp = _post(client, "1pm", secret="wrong")
         assert resp.status_code == 403
 
+    def test_a_secret_with_letters_outside_plain_english_is_rejected_not_an_error(self, client):
+        # compare_digest refuses text that is not plain ASCII with an error;
+        # a caller must get 403 for it, not a crash (500).
+        resp = client.post("/api/webhook", json=_update("1pm"), headers={"X-Telegram-Bot-Api-Secret-Token": "se\u00f1al"})
+        assert resp.status_code == 403
+        resp = client.post("/api/check-reminders?token=se%C3%B1al")
+        assert resp.status_code == 403
+
 
 class TestCommands:
     def test_start_command(self, client):
