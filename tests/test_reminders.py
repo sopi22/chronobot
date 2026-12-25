@@ -175,7 +175,7 @@ class _MemoryRedis:
             return [m for m, _ in sorted(members.items(), key=lambda item: (item[1], item[0]))]
         if name == "ZRANGEBYSCORE":
             due = [m for m, score in sorted(members.items(), key=lambda item: (item[1], item[0])) if args[2] <= score <= args[3]]
-            return due[: args[6]]
+            return due[: args[6]] if len(args) > 6 else due
         if name == "ZREMRANGEBYSCORE":
             old = [m for m, score in members.items() if args[2] <= score <= args[3]]
             for m in old:
@@ -411,3 +411,14 @@ def test_a_reminder_that_does_not_repeat_is_stored_as_before():
     _save(redis, 1, "tea", _at(5), 11)
     member = list(redis.sets["chronobot:reminders"])[0]
     assert sorted(json.loads(member)) == ["chat_id", "description", "fire_at_utc", "m"]
+
+
+def test_texts_at_gives_only_this_chats_reminders_at_that_very_moment():
+    redis = _MemoryRedis()
+    _save(redis, 1, "call dad", _at(5), 11)
+    _save(redis, 1, "finish project", _at(5), 12)
+    _save(redis, 1, "later", _at(5, 1), 13)
+    _save(redis, 2, "someone else", _at(5), 14)
+    assert sorted(_do(redis, reminders.texts_at(1, _at(5)))) == ["call dad", "finish project"]
+    assert _do(redis, reminders.texts_at(1, _at(6))) == []
+    assert [c[0] for c in redis.calls[-2:]] == ["ZRANGEBYSCORE", "ZRANGEBYSCORE"]  # one call each

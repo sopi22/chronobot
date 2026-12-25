@@ -212,6 +212,21 @@ async def list_reminders(chat_id: int, *, now_utc: datetime | None = None) -> li
     return waiting
 
 
+async def texts_at(chat_id: int, when_utc: datetime) -> list[str]:
+    """The texts of this chat's reminders that are set for exactly this moment."""
+    url, token = _rest_config()
+    score = when_utc.timestamp()
+    async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+        raw_members = await _redis_command(client, url, token, "ZRANGEBYSCORE", _USER_KEY.format(chat_id), score, score) or []
+    texts = []
+    for raw in raw_members:
+        try:
+            texts.append(_read(raw).description)
+        except (ValueError, KeyError, TypeError):
+            continue
+    return texts
+
+
 async def cancel_reminder(reminder: Reminder) -> bool:
     """Take one reminder out. False if it was not there any more: it went
     off, or was cancelled, a moment ago. Only the shared list decides that,

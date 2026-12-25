@@ -311,7 +311,7 @@ class TestFromNow:
 
     def test_a_name_that_looks_like_a_minute_is_not_one(self):
         plan = plan_reminder("dinner in Amin house", TZ, NOW)
-        assert (plan.kind, plan.reasons) == ("refuse", ("bad time",))
+        assert plan.kind == "refuse" and "bad time" in plan.reasons
 
     def test_text_on_two_lines_gives_one_line_to_send_back(self):
         plan = plan_reminder("call mom at 5pm\nand dad at 6pm", TZ, NOW)
@@ -659,6 +659,116 @@ class TestRepeating:
         assert (again.repeat, again.description) == (("d", 20, 0, TZ), "take medicine")
         utc = cancelled_reply(when, "call home", TZ, ("w6", "19:00", "UTC"))
         assert plan_reminder(utc.splitlines()[-1].strip()[2:], TZ, NOW).repeat == ("w6", 19, 0, "UTC")
+
+
+class TestSeveralReminders:
+    @staticmethod
+    def _plan(text):
+        from bot.bot import plan_message
+
+        plans, reply = plan_message(text, TZ, NOW)
+        return [(p.description, _local(p)) for p in plans], reply
+
+    def test_one_line_is_answered_exactly_as_before(self):
+        from bot.bot import plan_message
+
+        for text in ["call mom at 5pm", "call mom at 5", "buy milk", "call mom and dad at 5pm", "take medicine every day at 8pm"]:
+            plans, reply = plan_message(text, TZ, NOW)
+            alone = plan_reminder(text, TZ, NOW)
+            assert reply == alone.reply
+            assert plans == ([alone] if alone.kind == "set" else [])
+
+    def test_each_line_with_its_own_time_is_its_own_reminder(self):
+        set_, reply = self._plan("call mom at 5pm\ncall dad at 6pm")
+        assert set_ == [("call mom", "2026-12-14 17:00"), ("call dad", "2026-12-14 18:00")]
+        assert reply.splitlines() == [
+            "2 reminders set:",
+            "✅ 'call mom' on Mon 14 Dec 2026 at 17:00 (Asia/Manila)",
+            "✅ 'call dad' on Mon 14 Dec 2026 at 18:00 (Asia/Manila)",
+        ]
+
+    def test_a_semicolon_works_like_a_new_line_and_a_line_without_a_time_shares_it(self):
+        set_, reply = self._plan("after 5 days at 9:27pm, call dad; finish project at school")
+        assert set_ == [("call dad", "2026-12-19 21:27"), ("finish project at school", "2026-12-19 21:27")]
+        assert reply.splitlines()[2] == "✅ 'finish project at school' at the same time"
+
+    def test_a_line_that_is_only_a_time_is_a_heading_not_a_reminder(self):
+        set_, reply = self._plan("tomorrow 9am\nbuy milk\ncall the bank")
+        assert set_ == [("buy milk", "2026-12-15 09:00"), ("call the bank", "2026-12-15 09:00")]
+        assert reply.splitlines() == [
+            "2 reminders set:",
+            "✅ 'buy milk' on Tue 15 Dec 2026 at 09:00 (Asia/Manila)",
+            "✅ 'call the bank' at the same time",
+        ]
+        set_, reply = self._plan("buy milk\ntomorrow 9am")
+        assert set_ == [("buy milk", "2026-12-15 09:00")]
+        assert reply == "✅ 'buy milk' on Tue 15 Dec 2026 at 09:00 (Asia/Manila)"
+
+    def test_times_alone_on_every_line_are_reminders_as_before(self):
+        set_, _ = self._plan("5pm\n6pm")
+        assert set_ == [("5pm", "2026-12-14 17:00"), ("6pm", "2026-12-14 18:00")]
+
+    def test_and_never_splits(self):
+        set_, _ = self._plan("call mom and dad at 5pm")
+        assert set_ == [("call mom and dad", "2026-12-14 17:00")]
+
+    def test_one_unclear_line_and_nothing_is_set(self):
+        set_, reply = self._plan("call mom at 5pm\ncall dad at 5")
+        assert set_ == []
+        assert reply.splitlines()[:3] == [
+            "I set nothing, because not every line is clear:",
+            "Line 2 ('call dad at 5'):",
+            "❓ '5' could be 05:00 or 17:00. Send one of these:",
+        ]
+        assert reply.splitlines()[-1] == "Fix it and send the message again, or send the lines one by one."
+
+    def test_a_line_with_no_time_between_lines_with_different_times_is_asked_about(self):
+        set_, reply = self._plan("call mom at 5pm\ncall dad at 6pm\nbuy milk")
+        assert set_ == []
+        assert "Line 3 ('buy milk'):" in reply and "the other lines have different times" in reply
+
+    def test_no_line_has_a_time(self):
+        set_, reply = self._plan("buy milk; call the bank")
+        assert set_ == [] and reply.count("I didn't find a time") == 2
+
+    def test_a_time_written_wrongly_does_not_take_another_lines_time(self):
+        set_, reply = self._plan("call mom at 1354pm; call dad at 5pm")
+        assert set_ == [] and "hour 13 is not valid" in reply
+
+    def test_a_series_is_shared_too(self):
+        from bot.bot import plan_message
+
+        plans, reply = plan_message("every day at 8pm\ntake medicine\ndrink water", TZ, NOW)
+        assert [(p.description, p.repeat) for p in plans] == [
+            ("take medicine", ("d", 20, 0, TZ)), ("drink water", ("d", 20, 0, TZ)),
+        ]
+        assert reply.splitlines()[-1] == "/pending shows them, /cancel stops one."
+
+    def test_more_than_ten_lines_are_refused(self):
+        set_, reply = self._plan(";".join(f"task {n} at 5pm" for n in range(11)))
+        assert set_ == [] and reply.startswith("❌ That is 11 reminders in one message.")
+        set_, _ = self._plan(";".join(f"task {n} at 5pm" for n in range(10)))
+        assert len(set_) == 10
+
+    def test_empty_lines_and_a_semicolon_at_the_end_do_not_count(self):
+        set_, reply = self._plan("call mom at 5pm;\n\n  \n")
+        assert set_ == [("call mom", "2026-12-14 17:00")]
+        assert reply == "✅ 'call mom' on Mon 14 Dec 2026 at 17:00 (Asia/Manila)"
+
+    def test_a_line_the_bot_offered_is_one_reminder_even_with_a_semicolon_in_it(self):
+        set_, _ = self._plan("note: buy milk; eggs 2026-12-14 at 1700")
+        assert set_ == [("note: buy milk; eggs", "2026-12-14 17:00")]
+
+    def test_the_two_times_question_tells_about_lines(self):
+        _, reply = self._plan("call mom at 5pm and dad at 6pm")
+        assert "For more reminders, put each on its own line." in reply
+
+    def test_the_note_for_a_time_that_is_already_taken(self):
+        from bot.bot import also_at_that_time
+
+        assert also_at_that_time([]) == ""
+        assert also_at_that_time(["call dad"]) == "You already have 'call dad' at that time."
+        assert also_at_that_time(["a", "b", "c", "d", "e"]) == "You already have 5 reminders at that time: 'a', 'b', 'c' and 2 more."
 
 
 class TestEveryMessageGetsAnAnswer:

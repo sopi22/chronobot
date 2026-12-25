@@ -47,6 +47,7 @@ START_TEXT = (
     "If your time is ambiguous (like '5' or '154' with no am/pm), I'll ask -- "
     "I never guess.\n\n"
     "Repeat with 'every day', 'every Monday' or 'every 15th': 'take medicine every day at 8pm'.\n\n"
+    "Several reminders in one message: put each on its own line.\n\n"
     "/pending shows your reminders, /cancel 2 removes number 2, "
     "/timezone sets your time zone. /about for details."
 )
@@ -497,10 +498,19 @@ def plan_reminder(text: str, default_tz: str, now_utc: datetime) -> Plan:
 
     description, time_result = _find_time(rest, default_tz, bare_digits_anywhere=match is not None)
     if match is None and vague is None and time_result is None:
+        # "no time" marks a text with no time in it at all (plan_message lets
+        # such a line share the time of another line). A single word with a
+        # digit is a time written wrongly, which is not the same.
         if " " in stripped:
-            return _refusal("I didn't find a time in that. Write it like 'call mom at 5pm' or 'call mom 17:00'.", "bad time")
+            return Plan(
+                "❌ I didn't find a time in that. Write it like 'call mom at 5pm' or 'call mom 17:00'.",
+                "refuse",
+                reasons=("bad time", "no time"),
+            )
         # One word: chrono_engine says exactly what is wrong ("1354pm": hour 13 with pm).
-        return _refusal(parse_time(_strip_hours_suffix(stripped), default_tz=default_tz).message, "bad time")
+        message = parse_time(_strip_hours_suffix(stripped), default_tz=default_tz).message
+        reasons = ("bad time",) if any(c.isdigit() for c in stripped) else ("bad time", "no time")
+        return Plan(f"❌ {message}", "refuse", reasons=reasons)
     others: list[ParsedTime] = []
     if time_result is not None and description and not _READY_LINE_END_RE.search(stripped):
         others = _other_times(description, default_tz, tuple(_clocks(time_result)))
@@ -662,6 +672,87 @@ def _other_times(
     return others
 
 
+MAX_LINES = 10  # reminders in one message
+_LINE_SPLIT_RE = re.compile(r"[;\n]+")
+
+
+def plan_message(text: str, default_tz: str, now_utc: datetime) -> tuple[list[Plan], str]:
+    """Read a whole message: (the reminders to store, the answer).
+
+    One line is one reminder. A message with several lines, or parts with
+    ";" between them, sets several. The word "and" never splits: "call mom
+    and dad at 5pm" cannot be told from two tasks without guessing, and as
+    one reminder it loses nothing.
+
+    A line with no time in it shares the time of the lines that have one,
+    if they all have the same. Either every line is clear and all are set,
+    or nothing is set and the answer says which line to fix: half a
+    message set would be sent again and come twice.
+
+    A line the bot offered itself (it ends like "2026-12-14 at 1700") is
+    always one reminder, as in plan_reminder."""
+    parts = [part.strip() for part in _LINE_SPLIT_RE.split(text) if part.strip(_PUNCTUATION)]
+    if len(parts) < 2 or _READY_LINE_END_RE.search(text.strip()):
+        plan = plan_reminder(text, default_tz, now_utc)
+        return ([plan] if plan.kind == "set" else []), plan.reply
+    if len(parts) > MAX_LINES:
+        return [], f"❌ That is {len(parts)} reminders in one message. Please send at most {MAX_LINES} at a time."
+    plans = [plan_reminder(part, default_tz, now_utc) for part in parts]
+    timed = [plan for plan in plans if plan.kind == "set"]
+    moments = {(plan.fire_at_utc, plan.repeat) for plan in timed}
+    # A line that is only a time ("tomorrow 9am" above a list of tasks) gives
+    # its time to the lines below and is not a reminder itself.
+    heading = [i for i, (part, plan) in enumerate(zip(parts, plans)) if plan.kind == "set" and plan.description == part]
+    timeless = [i for i, plan in enumerate(plans) if "no time" in plan.reasons]
+    drop = set(heading) if timeless and len(moments) == 1 else set()
+    for i in timeless:
+        part = parts[i].strip(_PUNCTUATION)
+        if len(moments) == 1:
+            if drop:
+                # the first task takes the heading's answer, with its own text in it
+                said = plans[min(drop)].reply.splitlines()[0].replace("Reminder", f"'{part}'", 1)
+                plans[min(drop)] = None
+                drop = set()
+            else:
+                said = f"✅ '{part}' at the same time"
+            plans[i] = Plan(said, "set", fire_at_utc=timed[0].fire_at_utc, description=part, repeat=timed[0].repeat)
+        elif moments:
+            plans[i] = Plan(
+                "❓ This line has no time, and the other lines have different times. Add a time to it.",
+                "ask", reasons=("time",),
+            )
+    plans, parts = [p for p in plans if p is not None], [part for part, p in zip(parts, plans) if p is not None]
+    unclear = [(i, plan) for i, plan in enumerate(plans) if plan.kind != "set"]
+    if unclear:
+        lines = ["I set nothing, because not every line is clear:"]
+        for i, plan in unclear:
+            lines.append(f"Line {i + 1} ('{parts[i][:60]}'):")
+            lines.append(plan.reply)
+        lines.append("")
+        lines.append("Fix it and send the message again, or send the lines one by one.")
+        return [], "\n".join(lines)
+    if len(plans) == 1:  # a time line and one task: answered like a plain one-line message
+        answer = [plans[0].reply.splitlines()[0]]
+    else:
+        answer = [f"{len(plans)} reminders set:"] + [plan.reply.splitlines()[0] for plan in plans]
+    if any(plan.repeat for plan in plans):
+        answer.append("/pending shows them, /cancel stops one." if len(plans) > 1 else "/pending shows it, /cancel stops it.")
+    return plans, "\n".join(answer)
+
+
+def also_at_that_time(texts: list[str]) -> str:
+    """A note for the answer when the chat already has reminders at the
+    time of a new one. It also shows a reminder that was sent twice by
+    mistake."""
+    if not texts:
+        return ""
+    if len(texts) == 1:
+        return f"You already have '{texts[0][:_LIST_TEXT_LENGTH]}' at that time."
+    names = ", ".join(f"'{text[:40]}'" for text in texts[:3])
+    more = f" and {len(texts) - 3} more" if len(texts) > 3 else ""
+    return f"You already have {len(texts)} reminders at that time: {names}{more}."
+
+
 def _unread_date_part(text: str, match) -> str | None:
     """Safety net, so a reminder is never set for the wrong day: a date
     part still in the message (see chrono_engine.dates.unread_date_part),
@@ -785,7 +876,7 @@ def _plan_with_date(
         shown = ", ".join(f"{hour:02d}:{minute:02d}{marker}" for hour, minute, _, marker in clocks)
         questions.append(
             f"I found more than one time in that ({shown}). One reminder has one time. "
-            "For more reminders, send one message each."
+            "For more reminders, put each on its own line."
         )
         reasons.append("two times")
     elif time_result is not None and time_result.status == Status.CLARIFY:

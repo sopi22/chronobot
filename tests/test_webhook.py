@@ -31,6 +31,14 @@ def own_zone():
         yield get_zone
 
 
+@pytest.fixture(autouse=True)
+def same_time():
+    """Before a reminder is saved, the bot looks for others at the same
+    time. In these tests there are none, unless a test sets same_time.return_value."""
+    with patch("api.index.reminders.texts_at", new_callable=AsyncMock, return_value=[]) as texts_at:
+        yield texts_at
+
+
 @pytest.fixture
 def client():
     app.config.update(TESTING=True)
@@ -834,3 +842,60 @@ class TestRepeating:
         listed, cancelled = (call.args[-1] for call in send.await_args_list)
         assert "  1. take medicine (every day)" in listed
         assert cancelled.startswith("Cancelled: 'take medicine', every day at 20:00 (Asia/Manila). It will not come again.")
+
+
+class TestSeveralReminders:
+    def test_every_line_is_stored_and_one_answer_lists_them(self, client):
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store,
+        ):
+            _post(client, "call mom 2028-06-02 at 5pm\ncall dad 2028-06-02 at 6pm")
+        assert [call.args[0].description for call in store.await_args_list] == ["call mom", "call dad"]
+        send.assert_awaited_once()
+        assert send.await_args.args[-1].startswith("2 reminders set:")
+
+    def test_one_unclear_line_stores_nothing(self, client):
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store,
+        ):
+            _post(client, "call mom 2028-06-02 at 5pm\ncall dad 2028-06-02 at 5")
+        store.assert_not_awaited()
+        assert send.await_args.args[-1].startswith("I set nothing")
+
+    def test_the_answer_says_when_that_time_is_already_taken(self, client, same_time):
+        same_time.return_value = ["call dad"]
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock),
+        ):
+            _post(client, "call mom 2028-06-02 at 5pm")
+        assert "\nYou already have 'call dad' at that time.\n" in send.await_args.args[-1]
+        same_time.assert_awaited_once()
+
+    def test_looking_for_the_same_time_fails_the_reminder_is_saved_anyway(self, client, same_time):
+        import httpx
+
+        same_time.side_effect = httpx.ConnectTimeout("slow")
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store,
+        ):
+            _post(client, "call mom 2028-06-02 at 5pm")
+        store.assert_awaited_once()
+        assert send.await_args.args[-1].startswith("✅ 'call mom'")
+
+    def test_storage_fails_halfway_the_answer_names_what_was_saved(self, client):
+        import httpx
+
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock, side_effect=[None, httpx.ConnectTimeout("slow")]),
+        ):
+            resp = _post(client, "call mom 2028-06-02 at 5pm\ncall dad 2028-06-02 at 6pm\ncall sis 2028-06-02 at 7pm")
+        assert resp.status_code == 200
+        assert send.await_args.args[-1] == (
+            "I could not save all of them just now. Saved: 'call mom'. Not saved: 'call dad', 'call sis'. "
+            "Please send only those again in a minute."
+        )
