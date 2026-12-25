@@ -21,9 +21,9 @@ You can try it on Telegram: **@ChronoSopiBot**
   and `next Monday`.
 - Minutes and hours from now: `call mom in 20 minutes`, `in two hours`,
   `in half an hour`, `in 1.5 hours`, `in 1 hour and 30 minutes`,
-  `45 mins from now`. It
-  counts from the current minute, up to 7 days. If the same message also
-  has a date or a clock time, it asks which one you mean.
+  `45 mins from now`. It counts from the current minute, up to 7 days.
+  If the same message also has a date or a clock time, it asks which one
+  you mean.
 - Written dates in many shapes: `14DEC26`, `14-Dec-2026`, `Dec. 14th, '26`,
   `the fourteenth of December`, `fourteen December`, `the 14th`. A
   misspelled month like `decmber` gets a "did you mean 14 December?"
@@ -50,6 +50,9 @@ You can try it on Telegram: **@ChronoSopiBot**
   `5pm call mom` and `call mom 5pm` all work. A plain number like `1500`
   only counts as a time at the start or after `at`, because `pay 1500` is
   more likely money.
+- Keeps the word "on" when it is part of the text: `turn the oven on at
+  5pm` reminds you to "turn the oven on". Before a day or a date
+  (`dentist on Friday`) the "on" is left out, as before.
 - Every answer shows the date, so you can see if it is today or tomorrow.
 - Understands `today` and `tomorrow`. If you say a time today that already
   passed, it tells you so. It does not move it to tomorrow without asking.
@@ -120,7 +123,7 @@ could still be 9 in the evening, but `0900` is always 24-hour time.
 | `bot/bot.py` | The Telegram bot for running on your own computer (long polling). |
 | `api/index.py` | The same bot as a small Flask function for Vercel (webhook). |
 | `reminders.py` | Saves reminders in Upstash Redis and sends them when they are due. |
-| `tests/` | 1213 tests with pytest. `tests/examples.txt` holds the example sentences, one per line, so I can add my own. |
+| `tests/` | 1239 tests with pytest. `tests/examples.txt` holds the example sentences, one per line, so I can add my own. |
 
 Made with Python 3.12, [python-telegram-bot](https://github.com/python-telegram-bot/python-telegram-bot) 21.6, Flask, httpx and tzdata.
 

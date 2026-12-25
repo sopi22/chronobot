@@ -129,6 +129,7 @@ _FROM_NOW_RE = re.compile(rf"\b(?<![.,])(?:(?:in|after)\s+{_SPAN}|{_SPAN}\s+from
 _SPAN_PART_RE = re.compile(rf"(\d+(?:\.\d+)?|\b(?:{_AMOUNT_WORDS}))\s*(h|m)", re.IGNORECASE)
 MAX_FROM_NOW_MINUTES = 7 * 24 * 60
 _ON_BEFORE_DATE_RE = re.compile(r"\bon\s*$", re.IGNORECASE)
+_ON_STAYS_BEFORE_RE = re.compile(r"(?:today|tomorrow|tonight|in|after)\b", re.IGNORECASE)
 _TIME_INTRO_WORDS = ("at", "on", "@")
 _LONGEST_TIME_WORDS = 5  # "half past two pm UTC" is the longest time we read
 _PUNCTUATION = " ,.;:-()!?"
@@ -232,8 +233,8 @@ def _plan_from_now(text: str, span: re.Match, default_tz: str, now_local: dateti
     minutes" is 10:02. The bot does not mix this with a date or a clock
     time in the same message; it asks for one of them."""
     phrase = span.group(0)
-    # Not _cut() and _description(): they drop an "on" next to the time, and
-    # here it belongs to the text ("turn the oven on in 10 minutes").
+    # Every word stays in the text, also an "on" or "at" next to the time
+    # ("turn the oven on in 10 minutes").
     rest = " ".join((text[:span.start()].rstrip(" ,") + " " + text[span.end():].lstrip(" ,")).split())
     rest = rest.strip(_PUNCTUATION)
     if (
@@ -334,15 +335,23 @@ def _unread_date_part(text: str, match) -> str | None:
 
 
 def _cut(text: str, start: int, end: int) -> str:
-    """Remove text[start:end], plus an "on" just before it and commas around it."""
-    before = _ON_BEFORE_DATE_RE.sub("", text[:start]).rstrip(" ,")
+    """Remove text[start:end] and the commas around it. An "on" just before
+    it goes too ("dentist on Friday"), but not before "tomorrow", "today",
+    "tonight", "in ..." or "after ...": nobody writes "on tomorrow", so
+    there the "on" belongs to the text ("turn the oven on tomorrow")."""
+    before = text[:start]
+    if not _ON_STAYS_BEFORE_RE.match(text, start):
+        before = _ON_BEFORE_DATE_RE.sub("", before)
+    before = before.rstrip(" ,")
     after = text[end:].lstrip(" ,")
     return f"{before} {after}".strip()
 
 
 def _description(words: list[str]) -> str | None:
+    """The reminder text. An "at" left at the end is dropped ("call mom at").
+    An "on" at the end stays: it is part of "turn the oven on"."""
     kept = [w for w in words if w.strip(_PUNCTUATION)]
-    while kept and kept[-1].lower() in _TIME_INTRO_WORDS:
+    while kept and kept[-1].lower() in ("at", "@"):
         kept.pop()
     return " ".join(kept).strip(_PUNCTUATION) or None
 
@@ -373,12 +382,13 @@ def _find_time(
     for i in range(len(words) - 2, -1, -1):
         if words[i].lower() not in _TIME_INTRO_WORDS:
             continue
+        keep = 1 if words[i].lower() == "on" else 0  # "turn the oven on 5pm": "on" is text
         for n in range(min(_LONGEST_TIME_WORDS, len(words) - i - 1), 0, -1):
             result = parse(words[i + 1:i + 1 + n])
             if result.status != Status.REJECT:
-                return _description(words[:i] + words[i + 1 + n:]), result
+                return _description(words[:i + keep] + words[i + 1 + n:]), result
         if words[i + 1][0].isdigit():
-            return _description(words[:i] + words[i + 2:]), parse(words[i + 1:i + 2])
+            return _description(words[:i + keep] + words[i + 2:]), parse(words[i + 1:i + 2])
 
     for n in range(min(_LONGEST_TIME_WORDS, len(words)), 0, -1):
         result = parse(words[:n])

@@ -215,6 +215,38 @@ class TestSafetyNet:
         assert (_local(plan), plan.description) == ("2026-12-31 15:00", "dentist")
 
 
+class TestOnStaysInTheText:
+    @pytest.mark.parametrize(
+        "text, when, description",
+        [
+            ("turn the oven on at 5pm", "2026-12-14 17:00", "turn the oven on"),
+            ("turn the oven on 5pm", "2026-12-14 17:00", "turn the oven on"),
+            ("5pm turn the oven on", "2026-12-14 17:00", "turn the oven on"),
+            ("log on at 9am", "2026-12-15 09:00", "log on"),
+            ("turn the lights on tomorrow at 5pm", "2026-12-15 17:00", "turn the lights on"),
+            ("switch it on today 1700", "2026-12-14 17:00", "switch it on"),
+            ("turn the heater on in 3 days at 0900", "2026-12-17 09:00", "turn the heater on"),
+        ],
+    )
+    def test_on_is_part_of_the_text(self, text, when, description):
+        plan = plan_reminder(text, TZ, NOW)
+        assert (_local(plan), plan.description) == (when, description)
+
+    @pytest.mark.parametrize(
+        "text, when",
+        [
+            ("dentist on Friday at 5pm", "2026-12-18 17:00"),
+            ("dentist on 2028.06.02 at 1pm", "2028-06-02 13:00"),
+            ("study on June 2, 2028 at 9am", "2028-06-02 09:00"),
+            ("call mom at 5pm on Friday", "2026-12-18 17:00"),
+        ],
+    )
+    def test_on_before_a_day_or_a_date_still_goes(self, text, when):
+        plan = plan_reminder(text, TZ, NOW)
+        assert _local(plan) == when
+        assert not plan.description.endswith(" on")
+
+
 class TestTwoTimes:
     def test_two_times_ask_and_set_nothing(self):
         plan = plan_reminder("call mom at 5pm and dad at 6pm", TZ, NOW)
