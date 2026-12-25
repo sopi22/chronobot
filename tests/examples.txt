@@ -205,7 +205,7 @@ call mom 4 days from now 1pm | 2026-12-18 13:00
 dentist in 2 weeks at 0800 | 2026-12-28 08:00
 in a week 1pm call mom | 2026-12-21 13:00
 in one week at 1pm call mom | 2026-12-21 13:00
-in an hour | REFUSE: bad time
+in an hour | 2026-12-14 11:00
 in 6 months at 9am dentist | 2027-06-14 09:00
 in 2 years at 9am renew passport | 2028-12-14 09:00
 in 18 months 0900 x | 2028-06-14 09:00
@@ -246,7 +246,7 @@ in 1 year, 2 months and 5 days at 0900 x | 2028-02-19 09:00
 in 2 weeks, 3 days at 0900 x | 2026-12-31 09:00
 in 1 week and 1 day at 0900 x | 2026-12-22 09:00
 in 1 month and 2 weeks at 0900 x | 2027-01-28 09:00
-after an hour | REFUSE: bad time
+after an hour | 2026-12-14 11:00
 # Safety net: an amount of days/weeks/months/years the bot could not read. It asks, it never guesses the day.
 call mom 172 days at 1300 | ASK: unclear date
 call mom 3 days tomorrow at 1300 | ASK: unclear date
@@ -796,3 +796,37 @@ pay 13.54 for lunch at 5pm | 2026-12-14 17:00
 pay 1500 to the dentist at 5pm | 2026-12-14 17:00
 call mom at 5pm, yes at 5pm | 2026-12-14 17:00
 call mom at 5pm and dad at 6pm 2026-12-14 at 1700 | 2026-12-14 17:00
+
+# Minutes and hours from now. Counted from the current minute (10:00 here).
+test reminder in 2 minutes | 2026-12-14 10:02
+in a minute ping | 2026-12-14 10:01
+call mom in 20 mins | 2026-12-14 10:20
+call mom in 2 hours | 2026-12-14 12:00
+call mom after 2 hours | 2026-12-14 12:00
+in half an hour check the oven | 2026-12-14 10:30
+call mom in 1 hour and 30 minutes | 2026-12-14 11:30
+call mom in 2 hrs 15 mins | 2026-12-14 12:15
+stretch 45 mins from now | 2026-12-14 10:45
+1 hour from now call mom | 2026-12-14 11:00
+remind me in 5 minutes to check the rice | 2026-12-14 10:05
+sleep in 15 hours | 2026-12-15 01:00
+call in 168 hours | 2026-12-21 10:00
+5 pushups in 10 minutes | 2026-12-14 10:10
+pay 1500 in 2 hours | 2026-12-14 12:00
+dinner in Amin house in 2 hours | 2026-12-14 12:00
+IN 2 HOURS CALL MOM | 2026-12-14 12:00
+an hour from now call mom | 2026-12-14 11:00
+# Not mixed with a date or a clock time: the bot asks for one of them.
+call mom in 30 mins at 5pm | ASK: two times
+tomorrow in 2 hours call | ASK: two times
+call mom in 2 hours in 3 days | ASK: two times
+call in 2 hours or in 3 hours | ASK: two times
+meeting in 20 minutes about the 9:30 report | ASK: two times
+call in 0 minutes | REFUSE: bad time
+call in 169 hours | REFUSE: too far
+call in 20000 minutes | REFUSE: too far
+# Still a date or a clock time, as before.
+dentist in 3 days at 5pm | 2026-12-17 17:00
+call mom in the morning | ASK: exact time
+watch 60 minutes at 8pm | 2026-12-14 20:00
+check in a minor issue at 5pm | 2026-12-14 17:00

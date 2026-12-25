@@ -255,6 +255,56 @@ class TestTwoTimes:
         assert (plan.kind, _local(plan), plan.description) == ("set", "2026-12-14 17:00", description)
 
 
+class TestFromNow:
+    def test_counted_from_the_current_minute(self):
+        now = datetime(2026, 12, 14, 10, 0, 40, tzinfo=ZoneInfo(TZ))
+        plan = plan_reminder("test reminder in 2 minutes", TZ, now)
+        assert (plan.kind, plan.description) == ("set", "test reminder")
+        assert plan.fire_at_utc == datetime(2026, 12, 14, 10, 2, tzinfo=ZoneInfo(TZ))
+        assert plan.reply == "✅ 'test reminder' on Mon 14 Dec 2026 at 10:02 (Asia/Manila)"
+
+    def test_hours_are_real_hours_across_a_clock_change(self):
+        # New York, 1 Nov 2026: at 02:00 the clocks go back to 01:00.
+        zone = ZoneInfo("America/New_York")
+        now = datetime(2026, 11, 1, 0, 30, tzinfo=zone)
+        plan = plan_reminder("call mom in 3 hours", "America/New_York", now)
+        assert (plan.fire_at_utc - now).total_seconds() == 3 * 3600
+        assert "at 02:30" in plan.reply
+
+    def test_on_before_the_time_stays_in_the_text(self):
+        plan = plan_reminder("turn the oven on in 10 minutes", TZ, NOW)
+        assert (_local(plan), plan.description) == ("2026-12-14 10:10", "turn the oven on")
+        plan = plan_reminder("remind me, in 5 minutes, to check the rice!", TZ, NOW)
+        assert plan.description == "remind me to check the rice"
+
+    def test_a_name_that_looks_like_a_minute_is_not_one(self):
+        plan = plan_reminder("dinner in Amin house", TZ, NOW)
+        assert (plan.kind, plan.reasons) == ("refuse", ("bad time",))
+
+    def test_text_on_two_lines_gives_one_line_to_send_back(self):
+        plan = plan_reminder("call mom at 5pm\nand dad at 6pm", TZ, NOW)
+        assert plan.reply.splitlines()[1] == "  • call mom at 5pm and dad at 6pm 2026-12-14 at 1700"
+
+    def test_no_text_still_sets_a_reminder(self):
+        plan = plan_reminder("in 2 minutes", TZ, NOW)
+        assert (plan.kind, _local(plan), plan.description) == ("set", "2026-12-14 10:02", "in 2 minutes")
+
+    def test_mixed_with_a_clock_time_asks_and_sets_nothing(self):
+        plan = plan_reminder("call mom in 30 mins at 5pm", TZ, NOW)
+        assert (plan.kind, plan.reasons, plan.fire_at_utc) == ("ask", ("two times",), None)
+        assert "'in 30 mins'" in plan.reply
+
+    @pytest.mark.parametrize(
+        "text, reason", [("call in 0 minutes", "bad time"), ("call in 10081 minutes", "too far")]
+    )
+    def test_zero_and_more_than_seven_days_are_refused(self, text, reason):
+        plan = plan_reminder(text, TZ, NOW)
+        assert (plan.kind, plan.reasons) == ("refuse", (reason,))
+
+    def test_seven_days_is_still_fine(self):
+        assert _local(plan_reminder("call in 10080 minutes", TZ, NOW)) == "2026-12-21 10:00"
+
+
 class TestEveryMessageGetsAnAnswer:
     """The local bot (long-polling) answers as the online one does."""
 

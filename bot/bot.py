@@ -41,6 +41,7 @@ START_TEXT = (
     "'154 call mom' both work.\n\n"
     "Add a date if you like: 'dentist June 2, 2028 at 9am', 'in 3 days 17:00 call mom', "
     "'next Monday 0800 gym'.\n\n"
+    "Or say how long from now: 'call mom in 20 minutes', 'in 2 hours check the oven'.\n\n"
     "If your time is ambiguous (like '5' or '154' with no am/pm), I'll ask -- "
     "I never guess. /about for details."
 )
@@ -105,6 +106,15 @@ _VAGUE_RE = re.compile(
     r"|\b(?P<tonight>tonight)\b",
     re.IGNORECASE,
 )
+# "in 20 minutes", "after 2 hours", "in 1 hour and 30 minutes", "in half an
+# hour", "45 mins from now": a length of time from now, not a clock time.
+_SPAN = (
+    r"(?:(?:\d+\s*|(?:an?|one)\s+)(?:hours?|hrs?)(?:\s+(?:and\s+)?\d+\s*(?:minutes?|mins?))?"
+    r"|(?:\d+\s*|(?:a|one)\s+)(?:minutes?|mins?)|half\s+an\s+hour)"
+)
+_FROM_NOW_RE = re.compile(rf"\b(?:(?:in|after)\s+{_SPAN}|{_SPAN}\s+from\s+now)\b", re.IGNORECASE)
+_SPAN_PART_RE = re.compile(r"(\d+|an?|one)\s*(h|m)", re.IGNORECASE)
+MAX_FROM_NOW_MINUTES = 7 * 24 * 60
 _ON_BEFORE_DATE_RE = re.compile(r"\bon\s*$", re.IGNORECASE)
 _TIME_INTRO_WORDS = ("at", "on", "@")
 _LONGEST_TIME_WORDS = 5  # "half past two pm UTC" is the longest time we read
@@ -161,6 +171,9 @@ def plan_reminder(text: str, default_tz: str, now_utc: datetime) -> Plan:
 
     tz = ZoneInfo(default_tz)
     now_local = now_utc.astimezone(tz)
+    from_now = _FROM_NOW_RE.search(stripped)
+    if from_now is not None:
+        return _plan_from_now(stripped, from_now, default_tz, now_local)
     match = find_date(stripped, now_local.date())
     if match is not None and match.parsed.status == Status.REJECT:
         return _refusal(match.parsed.message, match.parsed.reason)
@@ -193,11 +206,58 @@ def plan_reminder(text: str, default_tz: str, now_utc: datetime) -> Plan:
         return _refusal(parse_time(_strip_hours_suffix(stripped), default_tz=default_tz).message, "bad time")
     others: list[ParsedTime] = []
     if time_result is not None and description and not _READY_LINE_END_RE.search(stripped):
-        others = _other_times(description, time_result, default_tz)
+        others = _other_times(description, default_tz, tuple(_clocks(time_result)))
     if others:
         # The lines to send back keep the whole text, so nothing is lost.
-        description = rest.strip(_PUNCTUATION)
+        description = " ".join(rest.split()).strip(_PUNCTUATION)
     return _plan_with_date(stripped, description, match, vague, time_result, default_tz, now_local, others)
+
+
+def _plan_from_now(text: str, span: re.Match, default_tz: str, now_local: datetime) -> Plan:
+    """A reminder some minutes or hours from now ("call mom in 20 minutes").
+    Counted from the current minute, seconds dropped: at 10:00:40, "in 2
+    minutes" is 10:02. The bot does not mix this with a date or a clock
+    time in the same message; it asks for one of them."""
+    phrase = span.group(0)
+    # Not _cut() and _description(): they drop an "on" next to the time, and
+    # here it belongs to the text ("turn the oven on in 10 minutes").
+    rest = " ".join((text[:span.start()].rstrip(" ,") + " " + text[span.end():].lstrip(" ,")).split())
+    rest = rest.strip(_PUNCTUATION)
+    if (
+        _FROM_NOW_RE.search(rest)
+        or _VAGUE_RE.search(rest)
+        or find_date(rest, now_local.date()) is not None
+        or unread_date_part(rest) is not None
+        or _other_times(rest, default_tz)
+    ):
+        return Plan(
+            f"❓ I read '{phrase}', and there is another date or time in that. Send it again with only one of them.",
+            "ask",
+            reasons=("two times",),
+        )
+    if "half" in phrase.lower():
+        minutes = 30
+    else:
+        minutes = sum(
+            (int(amount) if amount.isdigit() else 1) * (60 if unit.lower() == "h" else 1)
+            for amount, unit in _SPAN_PART_RE.findall(phrase)
+        )
+    if minutes < 1:
+        return _refusal("That is no time from now. Send at least 1 minute, like 'in 1 minute'.", "bad time")
+    if minutes > MAX_FROM_NOW_MINUTES:
+        return _refusal(
+            "That is more than 7 days from now. Send a date and a time, like 'call mom 2028.06.02 at 5pm'.",
+            "too far",
+        )
+    # Added in UTC: local clock arithmetic is wrong across a daylight saving change.
+    fire_at = now_local.astimezone(timezone.utc).replace(second=0, microsecond=0) + timedelta(minutes=minutes)
+    shown = fire_at.astimezone(now_local.tzinfo)
+    return Plan(
+        _confirm(rest or None, shown.date(), shown.hour, shown.minute, default_tz, Status.NORMALIZED),
+        "set",
+        fire_at_utc=fire_at,
+        description=rest or text,
+    )
 
 
 def _clocks(result: ParsedTime) -> list[tuple[int, int, str, str]]:
@@ -209,13 +269,15 @@ def _clocks(result: ParsedTime) -> list[tuple[int, int, str, str]]:
     return [(result.hour, result.minute, result.tz_name, marker)]
 
 
-def _other_times(description: str, found: ParsedTime, default_tz: str) -> list[ParsedTime]:
-    """More clock times in the text around the time that was found, like
-    the "5pm" in "call mom at 5pm and dad at 6pm". A plain number ("911",
+def _other_times(
+    text: str, default_tz: str, found: tuple[tuple[int, int, str, str], ...] = ()
+) -> list[ParsedTime]:
+    """Clock times in a text, leaving out the ones already found, like the
+    "5pm" in "call mom at 5pm and dad at 6pm". A plain number ("911",
     "13.54") counts only right after "at", "by" or "around", because alone
     it is more likely an amount. The same time written twice is one time."""
-    words = description.split()
-    seen = set(_clocks(found))
+    words = text.split()
+    seen = set(found)
     others = []
     i = 0
     while i < len(words):
@@ -419,7 +481,8 @@ def _plan_with_date(
     if not lines and "time" not in reasons and "exact time" not in reasons:
         return _refusal("That time has already passed. Send a later date or time.", "past")
     time_was_open = "time" in reasons or "exact time" in reasons
-    return Plan(_question(questions, lines, time_was_open, bool(others)), "ask", reasons=tuple(dict.fromkeys(reasons)))
+    reply = _question(questions, lines, time_was_open, bool(others))
+    return Plan(reply, "ask", reasons=tuple(dict.fromkeys(reasons)))
 
 
 def _vague_times(vague: re.Match, default_tz: str) -> list[tuple[int, int]]:
