@@ -215,6 +215,46 @@ class TestSafetyNet:
         assert (_local(plan), plan.description) == ("2026-12-31 15:00", "dentist")
 
 
+class TestTwoTimes:
+    def test_two_times_ask_and_set_nothing(self):
+        plan = plan_reminder("call mom at 5pm and dad at 6pm", TZ, NOW)
+        assert (plan.kind, plan.reasons, plan.fire_at_utc) == ("ask", ("two times",), None)
+        assert "more than one time in that (17:00, 18:00)" in plan.reply
+        assert plan.reply.splitlines()[1:] == [
+            "  • call mom at 5pm and dad at 6pm 2026-12-14 at 1700",
+            "  • call mom at 5pm and dad at 6pm 2026-12-14 at 1800",
+        ]
+
+    def test_an_offered_line_keeps_the_whole_text(self):
+        plan = plan_reminder("call mom at 5pm and dad at 6pm 2026-12-14 at 1700", TZ, NOW)
+        assert (plan.kind, _local(plan), plan.description) == (
+            "set", "2026-12-14 17:00", "call mom at 5pm and dad at 6pm",
+        )
+
+    def test_open_am_pm_lists_both_hours(self):
+        plan = plan_reminder("call mom at 5 and dad at 6pm", TZ, NOW)
+        assert plan.reasons == ("two times",)
+        assert "(05:00, 17:00, 18:00)" in plan.reply
+        assert len(plan.reply.splitlines()) == 4
+
+    def test_unclear_date_and_two_times_ask_together(self):
+        plan = plan_reminder("dentist 2/6/2028 9am or 10am", TZ, NOW)
+        assert plan.reasons == ("day/month order", "two times")
+        assert len(plan.reply.splitlines()) == 5  # 2 dates x 2 times
+
+    @pytest.mark.parametrize(
+        "text, description",
+        [
+            ("call 911 at 5pm", "call 911"),
+            ("pay 13.54 for lunch at 5pm", "pay 13.54 for lunch"),
+            ("call mom at 5pm, yes at 5pm", "call mom at 5pm, yes"),
+        ],
+    )
+    def test_an_amount_or_the_same_time_twice_is_not_a_second_time(self, text, description):
+        plan = plan_reminder(text, TZ, NOW)
+        assert (plan.kind, _local(plan), plan.description) == ("set", "2026-12-14 17:00", description)
+
+
 class TestEveryMessageGetsAnAnswer:
     """The local bot (long-polling) answers as the online one does."""
 

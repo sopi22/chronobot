@@ -8,7 +8,7 @@
 #
 # ASK tags:    day/month order, which day, start or same day, next year, month end,
 #              time, am/pm, exact time, dst gap, dst overlap, unclear date,
-#              misspelled month, next month
+#              misspelled month, next month, two times
 # REFUSE tags: no such date, past, unreadable date, two dates, too far,
 #              wrong day name, bad time, empty, too long
 #
@@ -773,3 +773,26 @@ tomorrow at 7am wake up | 2026-12-15 07:00
  | REFUSE: empty
 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx at 0900 | 2026-12-15 09:00
 call mom at 1pm and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake and do not forget the cake  | REFUSE: too long
+
+@now 2026-12-14 10:00
+# More than one time in one message: the bot asks, it does not pick one.
+# Each offered line keeps the whole text and sets one reminder.
+call mom at 5pm and dad at 6pm | ASK: two times
+call mom 5pm and dad 6pm | ASK: two times
+5pm call mom, 6pm call dad | ASK: two times
+dentist 5pm and 6pm | ASK: two times
+dentist tomorrow 9am or 10am | ASK: two times
+meeting at 5pm about the 9:30 report | ASK: two times
+call mom at 5 and dad at 6pm | ASK: two times
+noon lunch then meeting at 3pm | ASK: two times
+standup 0900 UTC and review at 3pm | ASK: two times
+call mom at 5pm and dad at 6pm and sis at 7pm | ASK: two times
+dentist 2/6/2028 9am or 10am | ASK: two times
+dentist today 8am or 9am | REFUSE: past
+# Not a second time: a plain number is an amount, and the same time twice is one time.
+call 911 at 5pm | 2026-12-14 17:00
+buy 2 apples at 5pm | 2026-12-14 17:00
+pay 13.54 for lunch at 5pm | 2026-12-14 17:00
+pay 1500 to the dentist at 5pm | 2026-12-14 17:00
+call mom at 5pm, yes at 5pm | 2026-12-14 17:00
+call mom at 5pm and dad at 6pm 2026-12-14 at 1700 | 2026-12-14 17:00

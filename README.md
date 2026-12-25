@@ -34,6 +34,11 @@ You can try it on Telegram: **@ChronoSopiBot**
   year, and when you say something like `after 1pm`, `in the afternoon` or
   `tomorrow morning`.
   Every choice comes as a ready line that you can copy and send back.
+- One reminder has one time. If a message has two, like
+  `call mom at 5pm and dad at 6pm`, it asks and does not pick one. You can
+  send one message for each reminder, or keep it as one reminder with a
+  ready line. A plain number like `911` or `13.54` in the text does not
+  count as a second time.
 - Rejects dates that do not exist, like `February 30` or
   `February 29, 2027`, and dates that have already passed.
 - The reminder text can come before or after the time. `call mom at 5pm`,

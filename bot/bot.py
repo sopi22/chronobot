@@ -110,6 +110,11 @@ _TIME_INTRO_WORDS = ("at", "on", "@")
 _LONGEST_TIME_WORDS = 5  # "half past two pm UTC" is the longest time we read
 _PUNCTUATION = " ,.;:-()!?"
 _NOT_A_TIME = ParsedTime(Status.REJECT, message="not a time here")
+# A line the bot offered itself ends like "2026-12-14 at 1700". It is read
+# with no question, even when its text has another time in it.
+_READY_LINE_END_RE = re.compile(r"\d{4}-\d{2}-\d{2} at \d{4}(?: UTC| LT)?$")
+# "13.54" or "1500" alone is more likely an amount than a second time.
+_AMOUNT_RE = re.compile(r"\d+(?:\.\d+)?")
 
 
 @dataclass(frozen=True)
@@ -186,7 +191,47 @@ def plan_reminder(text: str, default_tz: str, now_utc: datetime) -> Plan:
             return _refusal("I didn't find a time in that. Write it like 'call mom at 5pm' or 'call mom 17:00'.", "bad time")
         # One word: chrono_engine says exactly what is wrong ("1354pm": hour 13 with pm).
         return _refusal(parse_time(_strip_hours_suffix(stripped), default_tz=default_tz).message, "bad time")
-    return _plan_with_date(stripped, description, match, vague, time_result, default_tz, now_local)
+    others: list[ParsedTime] = []
+    if time_result is not None and description and not _READY_LINE_END_RE.search(stripped):
+        others = _other_times(description, time_result, default_tz)
+    if others:
+        # The lines to send back keep the whole text, so nothing is lost.
+        description = rest.strip(_PUNCTUATION)
+    return _plan_with_date(stripped, description, match, vague, time_result, default_tz, now_local, others)
+
+
+def _clocks(result: ParsedTime) -> list[tuple[int, int, str, str]]:
+    """Every (hour, minute, time zone, marker) a reading can mean: one, or
+    two when am/pm is open ("5" is 05:00 or 17:00)."""
+    marker = {TzPolicy.EXPLICIT_UTC: " UTC", TzPolicy.EXPLICIT_LOCAL: " LT"}.get(result.tz_policy, "")
+    if result.status == Status.CLARIFY:
+        return [(c.hour, c.minute, result.tz_name, marker) for c in result.candidates]
+    return [(result.hour, result.minute, result.tz_name, marker)]
+
+
+def _other_times(description: str, found: ParsedTime, default_tz: str) -> list[ParsedTime]:
+    """More clock times in the text around the time that was found, like
+    the "5pm" in "call mom at 5pm and dad at 6pm". A plain number ("911",
+    "13.54") counts only right after "at", "by" or "around", because alone
+    it is more likely an amount. The same time written twice is one time."""
+    words = description.split()
+    seen = set(_clocks(found))
+    others = []
+    i = 0
+    while i < len(words):
+        for n in range(min(_LONGEST_TIME_WORDS + 1, len(words) - i), 0, -1):
+            run = " ".join(words[i:i + n]).strip(_PUNCTUATION)
+            if not run or _AMOUNT_RE.fullmatch(run):
+                continue
+            result = parse_time(_strip_hours_suffix(run), default_tz=default_tz)
+            if result.status != Status.REJECT:
+                if not seen.issuperset(_clocks(result)):
+                    others.append(result)
+                    seen.update(_clocks(result))
+                i += n - 1
+                break
+        i += 1
+    return others
 
 
 def _unread_date_part(text: str, match) -> str | None:
@@ -285,16 +330,28 @@ def _plan_with_date(
     time_result: ParsedTime | None,
     default_tz: str,
     now_local: datetime,
+    others: list[ParsedTime],
 ) -> Plan:
     """Join the date and time readings. One clear answer: set it. More
-    than one, or something missing: ask, and list ready lines."""
+    than one, or something missing: ask, and list ready lines.
+    others: more clock times found in the same message (see _other_times)."""
     today = now_local.date()
     questions: list[str] = []
     reasons: list[str] = []
 
     if time_result is not None and time_result.status == Status.REJECT:
         return _refusal(time_result.message, "bad time")
-    if time_result is not None and time_result.status == Status.CLARIFY:
+    clocks: list[tuple[int, int, str, str]] = []
+    if others:
+        clocks = sorted({clock for result in (time_result, *others) for clock in _clocks(result)})
+        times = [(hour, minute) for hour, minute, _, _ in clocks]
+        shown = ", ".join(f"{hour:02d}:{minute:02d}{marker}" for hour, minute, _, marker in clocks)
+        questions.append(
+            f"I found more than one time in that ({shown}). One reminder has one time. "
+            "For more reminders, send one message each."
+        )
+        reasons.append("two times")
+    elif time_result is not None and time_result.status == Status.CLARIFY:
         times = [(c.hour, c.minute) for c in time_result.candidates]
         questions.append(f"'{time_result.raw_input}' could be {times[0][0]:02d}:{times[0][1]:02d} or "
                          f"{times[1][0]:02d}:{times[1][1]:02d}.")
@@ -339,12 +396,12 @@ def _plan_with_date(
         marker = " LT"
 
     pairs = []
-    for hour, minute in times:
+    for hour, minute, zone, mark in clocks or [(hour, minute, tz_name, marker) for hour, minute in times]:
         for day in dates or [_next_date_for(hour, minute, now_local)]:
-            pairs.append((day, hour, minute))
+            pairs.append((day, hour, minute, zone, mark))
 
     if not questions and len(pairs) == 1:
-        day, hour, minute = pairs[0]
+        day, hour, minute = pairs[0][:3]
         occurrence = resolve_weekly_occurrence(day, hour, minute, tz_name)
         if occurrence.status == OccurrenceStatus.OK:
             if occurrence.instant_utc <= now_local:
@@ -357,12 +414,12 @@ def _plan_with_date(
             )
 
     lines: list[str] = []
-    for day, hour, minute in pairs:
-        lines.extend(_ready_lines(description, day, hour, minute, tz_name, marker, now_local, questions, reasons))
+    for day, hour, minute, zone, mark in pairs:
+        lines.extend(_ready_lines(description, day, hour, minute, zone, mark, now_local, questions, reasons))
     if not lines and "time" not in reasons and "exact time" not in reasons:
         return _refusal("That time has already passed. Send a later date or time.", "past")
     time_was_open = "time" in reasons or "exact time" in reasons
-    return Plan(_question(questions, lines, time_was_open), "ask", reasons=tuple(dict.fromkeys(reasons)))
+    return Plan(_question(questions, lines, time_was_open, bool(others)), "ask", reasons=tuple(dict.fromkeys(reasons)))
 
 
 def _vague_times(vague: re.Match, default_tz: str) -> list[tuple[int, int]]:
@@ -416,11 +473,13 @@ def _ready_lines(description, day, hour, minute, tz_name, marker, now_local, que
     return lines
 
 
-def _question(questions: list[str], lines: list[str], time_was_open: bool) -> str:
+def _question(questions: list[str], lines: list[str], time_was_open: bool, two_times: bool = False) -> str:
     text = "❓ " + " ".join(dict.fromkeys(questions))
     if not lines:
         return text + " That one has already passed, so send it again with a later time."
     intro = "Send this" if len(lines) == 1 else "Send one of these"
+    if two_times:
+        intro = "Or keep it as one reminder: send " + intro[5:]
     intro += ", or change the time:" if time_was_open else ":"
     return "\n".join([f"{text} {intro}"] + [f"  • {line}" for line in lines])
 
