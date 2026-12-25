@@ -97,3 +97,46 @@ def test_a_big_burst_is_popped_and_each_one_checked():
         due = _run()
     assert len(due) == 149  # the last one was taken by another check
     assert sum(1 for c in calls if c[0] == "ZREM") == 150
+
+
+def test_one_entry_that_cannot_be_read_does_not_lose_the_others():
+    # All due entries are out of storage before they are read. One damaged
+    # entry used to raise there, and every reminder of that minute was lost.
+    members = [_member(1, "first"), "not json at all", json.dumps({"chat_id": 3}), json.dumps([1, 2]), _member(5, "last")]
+    command, _ = _fake_redis(members, [1, 1, 1, 1, 1])
+    with patch("reminders._redis_command", new=command):
+        due = _run()
+    assert [(r.chat_id, r.description) for r in due] == [(1, "first"), (5, "last")]
+
+
+def test_one_failed_removal_does_not_lose_the_reminders_already_removed():
+    import httpx
+
+    members = [_member(1, "first"), _member(2, "second"), _member(3, "third")]
+    command, _ = _fake_redis(members, [1, httpx.ReadTimeout("slow"), 1])
+
+    async def flaky(client, url, token, *args):
+        result = await command(client, url, token, *args)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    with patch("reminders._redis_command", new=flaky):
+        due = _run()
+    # the two that were removed are sent now; the other one stays stored
+    assert [r.chat_id for r in due] == [1, 3]
+
+
+def test_storage_down_for_every_removal_is_still_an_error():
+    import httpx
+    import pytest
+
+    members = [_member(1, "first"), _member(2, "second")]
+
+    async def down(client, url, token, *args):
+        if args[0] == "ZRANGEBYSCORE":
+            return members
+        raise httpx.ConnectError("down")
+
+    with patch("reminders._redis_command", new=down), pytest.raises(httpx.ConnectError):
+        _run()

@@ -15,11 +15,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 _KEY = "chronobot:reminders"
 
@@ -99,18 +102,32 @@ async def pop_due_reminders(
             client, url, token, "ZRANGEBYSCORE", _KEY, 0, now_utc.timestamp(), "LIMIT", 0, limit
         ) or []
         removed = await asyncio.gather(
-            *(_redis_command(client, url, token, "ZREM", _KEY, raw) for raw in raw_members)
+            *(_redis_command(client, url, token, "ZREM", _KEY, raw) for raw in raw_members),
+            return_exceptions=True,
         )
+    failed = [r for r in removed if isinstance(r, BaseException)]
+    if failed and len(failed) == len(removed):
+        raise failed[0]  # storage is down: nothing was taken, say so to the caller
+    if failed:
+        # Those stay in storage for the next check. The ones that WERE
+        # removed must still be sent now.
+        logger.warning("%d of %d due reminders could not be taken out of storage: %r", len(failed), len(removed), failed[0])
     due: list[Reminder] = []
     for raw, was_removed in zip(raw_members, removed):
-        if not was_removed:
+        if isinstance(was_removed, BaseException) or not was_removed:
             continue
-        data = json.loads(raw)
-        due.append(
-            Reminder(
-                chat_id=data["chat_id"],
-                description=data["description"],
-                fire_at_utc=datetime.fromisoformat(data["fire_at_utc"]),
+        try:
+            data = json.loads(raw)
+            due.append(
+                Reminder(
+                    chat_id=data["chat_id"],
+                    description=data["description"],
+                    fire_at_utc=datetime.fromisoformat(data["fire_at_utc"]),
+                )
             )
-        )
+        except (ValueError, KeyError, TypeError):
+            # One stored entry that cannot be read must not lose the others,
+            # which are already out of storage. It is dropped (it could never
+            # be sent) and written to the log.
+            logger.error("A stored reminder could not be read and was dropped: %.200r", raw)
     return due
