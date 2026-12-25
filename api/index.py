@@ -20,16 +20,16 @@ import asyncio
 import hmac
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from flask import Flask, abort, request
 import httpx
 from telegram import Bot, Update
-from telegram.error import RetryAfter, TelegramError
+from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
 from telegram.request import HTTPXRequest
 
 import reminders
-from bot.bot import ABOUT_TEXT, START_TEXT, plan_reminder
+from bot.bot import EDITED_TEXT, TEXT_ONLY_TEXT, command_reply, plan_reminder
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +37,14 @@ logger = logging.getLogger(__name__)
 # reminders go out 25 at a time, with a 1 second pause between groups.
 _SEND_BATCH = 25
 _BATCH_PAUSE_SECONDS = 1.0
+
+# A reminder whose send failed for a passing reason (time out, network,
+# Telegram busy) is kept and tried again at each minute check, for this long
+# after its time. After that it is given up, so one bad reminder cannot try
+# for ever.
+_KEEP_TRYING_FOR = timedelta(hours=1)
+
+NOT_SAVED_TEXT = "I could not save this reminder just now. Please send it again in a minute."
 
 app = Flask(__name__)
 
@@ -73,13 +81,22 @@ def _cron_credential() -> str | None:
 
 
 def _webhook():
-    if request.headers.get("X-Telegram-Bot-Api-Secret-Token") != os.environ["WEBHOOK_SECRET_TOKEN"]:
+    # compare_digest, as for the cron secret: the time it takes does not
+    # tell a guesser how much of the secret was right.
+    given = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    if not hmac.compare_digest(given.encode(), os.environ["WEBHOOK_SECRET_TOKEN"].encode()):
         abort(403)
 
     bot = Bot(os.environ["TELEGRAM_BOT_TOKEN"])
     update = Update.de_json(request.get_json(force=True), bot)
-    if update.message and update.message.text:
+    try:
         asyncio.run(_handle(update, bot))
+    except TelegramError:
+        # The answer could not be sent. Still tell Telegram the message was
+        # taken (200): on an error it sends the same message again, and a
+        # reminder already saved for "in 10 minutes" would be saved a second
+        # time, ten minutes after the resend.
+        logger.exception("Could not answer update_id=%s", update.update_id if update else None)
     return "", 200
 
 
@@ -88,7 +105,7 @@ def _check_reminders():
     schedule by an external trigger (e.g. cron-job.org), since Vercel's own
     Hobby-plan cron jobs only run once a day, nowhere near precise enough
     for "message me at 5pm"."""
-    if not hmac.compare_digest(_cron_credential() or "", os.environ["CRON_SECRET"]):
+    if not hmac.compare_digest((_cron_credential() or "").encode(), os.environ["CRON_SECRET"].encode()):
         abort(403)
 
     # One connection per message in a group, so 25 sends at once do not
@@ -101,9 +118,8 @@ def _check_reminders():
 async def _fire_due_reminders(bot: Bot) -> int:
     """Send every popped-due reminder, 25 at a time, isolating failures
     per-reminder: one bad send (blocked chat, transient Telegram API error)
-    must not abort the rest of the batch -- the reminder is already popped
-    from storage by the time send is attempted either way, but *other* due
-    reminders sharing this same check-reminders tick still need to go out."""
+    must not abort the rest of the batch. _send decides what happens to a
+    reminder that could not be sent."""
     due = await reminders.pop_due_reminders()
     sent = 0
     for start in range(0, len(due), _SEND_BATCH):
@@ -115,42 +131,78 @@ async def _fire_due_reminders(bot: Bot) -> int:
 
 
 async def _send(bot: Bot, reminder: reminders.Reminder) -> bool:
+    """Send one due reminder. It is already out of storage here, so a send
+    that fails for a passing reason puts it back for the next minute check.
+
+    A time out can mean Telegram did get the message: the user may then see
+    the same reminder twice. A second copy is better than a lost reminder."""
     try:
         await bot.send_message(reminder.chat_id, f"⏰ Reminder: {reminder.description}")
         return True
+    except (Forbidden, BadRequest):
+        # The user blocked the bot, or the chat is gone: trying again cannot
+        # help. (BadRequest is a kind of NetworkError in the library, so it
+        # must be caught before the passing failures below.)
+        logger.warning("Reminder for chat_id=%s dropped: the bot is blocked or the chat does not exist", reminder.chat_id)
+        return False
     except RetryAfter:
-        # Telegram said "too many messages, wait": it was NOT sent, so put
-        # it back and the next check (one minute later) sends it.
-        logger.warning("Telegram rate limit for chat_id=%s, keeping the reminder for the next check", reminder.chat_id)
-        try:
-            await reminders.store_reminder(reminder)
-        except (httpx.HTTPError, RuntimeError):
-            logger.exception("Could not put back the reminder for chat_id=%s", reminder.chat_id)
+        await _keep_for_next_check(reminder, "Telegram rate limit")
         return False
-    except TelegramError:
-        logger.exception("Failed to send reminder to chat_id=%s", reminder.chat_id)
+    except TelegramError as e:
+        # TimedOut, NetworkError and the like: not the reminder's fault.
+        await _keep_for_next_check(reminder, f"send failed ({type(e).__name__})")
         return False
+
+
+async def _keep_for_next_check(reminder: reminders.Reminder, why: str) -> None:
+    """Put a reminder back so the next check (one minute later) sends it,
+    unless it has been failing for longer than _KEEP_TRYING_FOR."""
+    late = datetime.now(timezone.utc) - reminder.fire_at_utc
+    if late > _KEEP_TRYING_FOR:
+        logger.error("Reminder for chat_id=%s given up after %s of failed tries: %s", reminder.chat_id, _KEEP_TRYING_FOR, why)
+        return
+    logger.warning("%s for chat_id=%s, keeping the reminder for the next check", why, reminder.chat_id)
+    try:
+        await reminders.store_reminder(reminder)
+    except (httpx.HTTPError, RuntimeError):
+        logger.exception("Could not put back the reminder for chat_id=%s", reminder.chat_id)
 
 
 async def _handle(update: Update, bot: Bot) -> None:
-    text = update.message.text
-    chat_id = update.message.chat_id
+    message = update.message
+    if message is None:
+        # An edited message is answered in a private chat; every other kind
+        # of update (a channel post, a member joining) is not for the bot.
+        edited = update.edited_message
+        if edited is not None and edited.chat.type == "private":
+            await bot.send_message(edited.chat_id, EDITED_TEXT)
+        return
+    text = message.text
+    chat_id = message.chat_id
     default_tz = os.environ.get("DEFAULT_TIMEZONE", "UTC")
 
+    if not text:
+        # A photo, voice message, sticker and the like. Answered only in a
+        # private chat, so the bot does not talk into a group about every picture.
+        if message.chat.type == "private":
+            await bot.send_message(chat_id, TEXT_ONLY_TEXT)
+        return
     if text.startswith("/"):
-        if text.startswith("/start"):
-            await bot.send_message(chat_id, START_TEXT)
-        elif text.startswith("/about"):
-            await bot.send_message(chat_id, ABOUT_TEXT)
-        # Any other command: silently ignored, same as the polling bot
-        # (no handler registered for it there either).
+        await bot.send_message(chat_id, command_reply(text))
         return
 
     plan = plan_reminder(text, default_tz, datetime.now(timezone.utc))
     reply = plan.reply
     if plan.fire_at_utc is not None:
-        await reminders.store_reminder(
-            reminders.Reminder(chat_id=chat_id, description=plan.description, fire_at_utc=plan.fire_at_utc)
-        )
+        try:
+            await reminders.store_reminder(
+                reminders.Reminder(chat_id=chat_id, description=plan.description, fire_at_utc=plan.fire_at_utc)
+            )
+        except (httpx.HTTPError, RuntimeError):
+            # Storage is down or not set up. Say so: silence would leave the
+            # user waiting for a reminder that was never saved.
+            logger.exception("Could not save the reminder for chat_id=%s", chat_id)
+            await bot.send_message(chat_id, NOT_SAVED_TEXT)
+            return
         reply += "\n\nI'll message you here the moment it's time."
     await bot.send_message(chat_id, reply)

@@ -48,6 +48,15 @@ You can try it on Telegram: **@ChronoSopiBot**
   ahead. If a time does not exist on that day, or happens twice, it asks you.
 - Sends the reminder as a new message when the time comes. You can have many
   reminders at once.
+- If sending a reminder fails because of the network, it tries again at the
+  next minute check, for up to one hour. It can happen that a reminder then
+  comes twice. That is better than a reminder that never comes.
+- `/help` shows the same examples as `/start`. Any other command gets a
+  short answer. It reads text only: for a photo, a voice message or a
+  sticker it says so, and for an edited message it asks you to send it
+  again as a new message.
+- If the reminder could not be saved, it tells you, so you can send it
+  again.
 
 ## Example
 
