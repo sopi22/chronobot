@@ -5,7 +5,9 @@ network call to Telegram happens here, same offline-testable spirit as
 tests/test_bot.py."""
 from __future__ import annotations
 
+from datetime import datetime
 from unittest.mock import AsyncMock, patch
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -675,3 +677,118 @@ class TestTimezone:
         with patch("api.index.Bot.send_message", new_callable=AsyncMock):
             _post(client, "/help")
         own_zone.assert_not_awaited()
+
+
+class TestButtons:
+    @staticmethod
+    def _tap(data, text="⏰ Reminder: call mom", with_message=True):
+        message = {"message_id": 77, "date": 1798333200, "chat": {"id": 999, "type": "private"}, "text": text}
+        if not with_message:
+            # what Telegram sends for a message that is too old
+            message = {"message_id": 77, "date": 0, "chat": {"id": 999, "type": "private"}}
+        return {
+            "update_id": 5,
+            "callback_query": {
+                "id": "tap-1",
+                "from": {"id": 999, "is_bot": False, "first_name": "S"},
+                "chat_instance": "c",
+                "data": data,
+                "message": message,
+            },
+        }
+
+    def _post_tap(self, client, update, store_error=None):
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.Bot.edit_message_text", new_callable=AsyncMock) as edit,
+            patch("api.index.Bot.answer_callback_query", new_callable=AsyncMock) as answer,
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock, side_effect=store_error) as store,
+        ):
+            resp = _post_update(client, update)
+        assert resp.status_code == 200
+        send.assert_not_awaited()
+        return edit, answer, store
+
+    def test_a_reminder_goes_out_with_three_buttons(self, client):
+        from datetime import datetime, timezone
+
+        from reminders import Reminder
+
+        when = datetime(2026, 12, 14, 1, 0, tzinfo=timezone.utc)
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.pop_due_reminders", new_callable=AsyncMock, return_value=[Reminder(999, "call mom", when)]),
+        ):
+            client.post("/api/check-reminders", headers={"Authorization": "Bearer test-cron-secret"})
+        assert send.await_args.args == (999, "⏰ Reminder: call mom")
+        row = send.await_args.kwargs["reply_markup"].inline_keyboard[0]
+        assert [b.text for b in row] == ["Done", "Snooze 10 min", "Tomorrow"]
+        assert [b.callback_data for b in row] == [f"{kind}:{int(when.timestamp())}" for kind in ("done", "snooze", "tomorrow")]
+
+    def test_done_rewrites_the_message_and_saves_nothing(self, client):
+        edit, answer, store = self._post_tap(client, self._tap("done:1798333200"))
+        store.assert_not_awaited()
+        edit.assert_awaited_once_with("✅ Done: call mom", chat_id=999, message_id=77)
+        answer.assert_awaited_once()
+
+    def test_snooze_saves_the_same_text_for_ten_minutes_later(self, client):
+        from datetime import datetime, timedelta, timezone
+
+        edit, answer, store = self._post_tap(client, self._tap("snooze:1798333200"))
+        saved = store.await_args.args[0]
+        assert (saved.chat_id, saved.description, saved.message_id) == (999, "call mom", 77)
+        ahead = saved.fire_at_utc - datetime.now(timezone.utc)
+        assert timedelta(minutes=9) <= ahead <= timedelta(minutes=10)
+        assert edit.await_args.args[0].startswith("😴 Snoozed: call mom\nI'll remind you again on ")
+        answer.assert_awaited_once()
+
+    def test_tomorrow_uses_the_chats_own_zone(self, client, own_zone):
+        own_zone.return_value = "Europe/Oslo"
+        edit, _, store = self._post_tap(client, self._tap("tomorrow:1798333200"))
+        assert store.await_args.args[0].fire_at_utc.astimezone(ZoneInfo("Europe/Oslo")).strftime("%H:%M") == (
+            datetime.fromtimestamp(1798333200, ZoneInfo("Europe/Oslo")).strftime("%H:%M")
+        )
+        assert "(Europe/Oslo)" in edit.await_args.args[0]
+
+    @pytest.mark.parametrize("data", ["delete:1", "", "snooze:x"])
+    def test_a_button_it_does_not_know_changes_nothing(self, client, data):
+        from bot.bot import BUTTON_TOO_OLD_TEXT
+
+        edit, answer, store = self._post_tap(client, self._tap(data))
+        store.assert_not_awaited()
+        edit.assert_not_awaited()
+        answer.assert_awaited_once_with("tap-1", text=BUTTON_TOO_OLD_TEXT, show_alert=True)
+
+    def test_a_message_too_old_to_read_gets_a_polite_answer(self, client):
+        from bot.bot import BUTTON_TOO_OLD_TEXT
+
+        edit, answer, store = self._post_tap(client, self._tap("snooze:1798333200", with_message=False))
+        store.assert_not_awaited()
+        edit.assert_not_awaited()
+        answer.assert_awaited_once_with("tap-1", text=BUTTON_TOO_OLD_TEXT, show_alert=True)
+
+    def test_a_tap_on_a_message_already_handled_changes_nothing(self, client):
+        edit, _, store = self._post_tap(client, self._tap("snooze:1798333200", text="✅ Done: call mom"))
+        store.assert_not_awaited()
+        edit.assert_not_awaited()
+
+    def test_storage_down_keeps_the_buttons_and_says_so(self, client):
+        import httpx
+
+        from bot.bot import BUTTON_NOT_SAVED_TEXT
+
+        edit, answer, _ = self._post_tap(client, self._tap("snooze:1798333200"), store_error=httpx.ConnectTimeout("slow"))
+        edit.assert_not_awaited()
+        answer.assert_awaited_once_with("tap-1", text=BUTTON_NOT_SAVED_TEXT, show_alert=True)
+
+    def test_the_message_cannot_be_rewritten_the_reminder_is_saved_anyway(self, client):
+        from telegram.error import TimedOut
+
+        with (
+            patch("api.index.Bot.edit_message_text", new_callable=AsyncMock, side_effect=TimedOut()),
+            patch("api.index.Bot.answer_callback_query", new_callable=AsyncMock),
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store,
+        ):
+            resp = _post_update(client, self._tap("snooze:1798333200"))
+        assert resp.status_code == 200
+        store.assert_awaited_once()

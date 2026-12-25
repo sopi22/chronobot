@@ -89,6 +89,57 @@ TIMEZONE_HOW_TEXT = (
 )
 
 
+# The buttons under a reminder that went off. What a button carries is its
+# kind and the time the reminder was for ("tomorrow:1798333200"); the text
+# comes from the message the button is under. So nothing is stored for a
+# reminder after it went off.
+REMINDER_PREFIX = "⏰ Reminder: "
+BUTTONS = (("done", "Done"), ("snooze", "Snooze 10 min"), ("tomorrow", "Tomorrow"))
+SNOOZE = timedelta(minutes=10)
+BUTTON_TOO_OLD_TEXT = "This reminder is too old for its buttons. Send it again as a new message."
+BUTTON_NOT_SAVED_TEXT = "I could not save it just now. Tap again in a minute."
+
+
+def button_data(kind: str, fire_at_utc: datetime) -> str:
+    return f"{kind}:{int(fire_at_utc.timestamp())}"
+
+
+def read_button(data: str) -> tuple[str | None, datetime | None]:
+    """(kind, time the reminder was for), or (None, None) for anything that
+    is not one of this bot's buttons."""
+    kind, _, stamp = data.partition(":")
+    if kind not in dict(BUTTONS) or not stamp.isdigit() or len(stamp) > 11:
+        return None, None
+    return kind, datetime.fromtimestamp(int(stamp), timezone.utc)
+
+
+def button_outcome(
+    kind: str, text: str, fire_at_utc: datetime, tz_name: str, now_utc: datetime
+) -> tuple[datetime | None, str]:
+    """What a tap does: the new time to remind at (None for Done) and the
+    text that takes the place of the reminder and its buttons.
+    Snooze is 10 minutes from now, counted from the current minute.
+    Tomorrow is tomorrow's date (from now, in the chat's zone) at the clock
+    time the reminder was for."""
+    if kind == "done":
+        return None, f"✅ Done: {text}"
+    tz = ZoneInfo(tz_name)
+    if kind == "snooze":
+        again = now_utc.astimezone(timezone.utc).replace(second=0, microsecond=0) + SNOOZE
+        start = "😴 Snoozed"
+    else:
+        clock = fire_at_utc.astimezone(tz)
+        day = now_utc.astimezone(tz).date() + timedelta(days=1)
+        # A clock time that a daylight saving change skips or repeats that
+        # day is turned into one moment by the zone data; the answer below
+        # shows the time it really is.
+        again = datetime(day.year, day.month, day.day, clock.hour, clock.minute, tzinfo=tz).astimezone(timezone.utc)
+        start = "📅 Moved to tomorrow"
+    local = again.astimezone(tz)
+    when = f"{format_date(local.date())} at {local:%H:%M} ({zone_label(tz_name)})"
+    return again, f"{start}: {text}\nI'll remind you again on {when}."
+
+
 def zone_label(tz_name: str) -> str:
     """The name to show. The standard name of a fixed offset has its sign
     the wrong way round ("Etc/GMT-8" is 8 hours AHEAD of UTC), so it is

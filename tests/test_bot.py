@@ -538,6 +538,62 @@ class TestTimezone:
         assert command_reply("/timezone Oslo") == ONLINE_ONLY_TEXT
 
 
+class TestButtons:
+    FOR = datetime(2026, 12, 14, 9, 0, tzinfo=ZoneInfo(TZ))          # the reminder was for Monday 09:00
+    TAP = datetime(2026, 12, 14, 9, 3, 40, tzinfo=ZoneInfo(TZ))      # tapped at 09:03:40
+
+    def test_a_button_carries_its_kind_and_the_reminders_time(self):
+        from bot.bot import BUTTONS, button_data, read_button
+
+        for kind, _ in BUTTONS:
+            data = button_data(kind, self.FOR)
+            assert len(data.encode()) <= 64  # Telegram's limit for a button
+            assert read_button(data) == (kind, self.FOR)
+
+    @pytest.mark.parametrize("data", ["", "done", "delete:1", "done:abc", "snooze:-5", "done:" + "9" * 30, "tomorrow:1:2"])
+    def test_anything_else_is_not_a_button(self, data):
+        from bot.bot import read_button
+
+        assert read_button(data) == (None, None)
+
+    def test_done_sets_nothing(self):
+        from bot.bot import button_outcome
+
+        assert button_outcome("done", "call mom", self.FOR, TZ, self.TAP) == (None, "✅ Done: call mom")
+
+    def test_snooze_is_ten_minutes_from_the_tap(self):
+        from bot.bot import button_outcome
+
+        again, text = button_outcome("snooze", "call mom", self.FOR, TZ, self.TAP)
+        assert again == datetime(2026, 12, 14, 9, 13, tzinfo=ZoneInfo(TZ))
+        assert text == "😴 Snoozed: call mom\nI'll remind you again on Mon 14 Dec 2026 at 09:13 (Asia/Manila)."
+
+    def test_tomorrow_keeps_the_clock_time_of_the_reminder(self):
+        from bot.bot import button_outcome
+
+        again, text = button_outcome("tomorrow", "call mom", self.FOR, TZ, self.TAP)
+        assert again == datetime(2026, 12, 15, 9, 0, tzinfo=ZoneInfo(TZ))
+        assert text.endswith("on Tue 15 Dec 2026 at 09:00 (Asia/Manila).")
+
+    def test_tomorrow_tapped_days_later_is_the_day_after_the_tap(self):
+        from bot.bot import button_outcome
+
+        late_tap = datetime(2026, 12, 16, 23, 50, tzinfo=ZoneInfo(TZ))
+        again, _ = button_outcome("tomorrow", "call mom", self.FOR, TZ, late_tap)
+        assert again == datetime(2026, 12, 17, 9, 0, tzinfo=ZoneInfo(TZ))
+
+    def test_tomorrow_uses_the_chats_zone_and_real_hours_across_a_clock_change(self):
+        from bot.bot import button_outcome
+
+        # New York: clocks go back on 1 Nov 2026. 09:00 the day before, 09:00 the day after.
+        zone = ZoneInfo("America/New_York")
+        was_for = datetime(2026, 10, 31, 9, 0, tzinfo=zone)
+        again, text = button_outcome("tomorrow", "call mom", was_for, "America/New_York", was_for)
+        assert again == datetime(2026, 11, 1, 9, 0, tzinfo=zone)
+        assert (again - was_for).total_seconds() == 25 * 3600
+        assert "Sun 1 Nov 2026 at 09:00 (America/New_York)" in text
+
+
 class TestEveryMessageGetsAnAnswer:
     """The local bot (long-polling) answers as the online one does."""
 

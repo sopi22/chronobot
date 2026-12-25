@@ -25,22 +25,29 @@ from zoneinfo import ZoneInfo
 
 from flask import Flask, abort, request
 import httpx
-from telegram import Bot, Update
+from telegram import Bot, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
 from telegram.request import HTTPXRequest
 
 import reminders
 from bot.bot import (
+    BUTTON_NOT_SAVED_TEXT,
+    BUTTON_TOO_OLD_TEXT,
+    BUTTONS,
     EDITED_TEXT,
     JUST_WENT_OFF_TEXT,
     LIST_NOT_READ_TEXT,
+    REMINDER_PREFIX,
     SETTINGS_NOT_READ_TEXT,
     TEXT_ONLY_TEXT,
+    button_data,
+    button_outcome,
     cancel_choice,
     cancelled_reply,
     command_reply,
     pending_reply,
     plan_reminder,
+    read_button,
     split_command,
     timezone_reply,
 )
@@ -151,7 +158,11 @@ async def _send(bot: Bot, reminder: reminders.Reminder) -> bool:
     A time out can mean Telegram did get the message: the user may then see
     the same reminder twice. A second copy is better than a lost reminder."""
     try:
-        await bot.send_message(reminder.chat_id, f"⏰ Reminder: {reminder.description}")
+        buttons = InlineKeyboardMarkup([[
+            InlineKeyboardButton(label, callback_data=button_data(kind, reminder.fire_at_utc))
+            for kind, label in BUTTONS
+        ]])
+        await bot.send_message(reminder.chat_id, f"{REMINDER_PREFIX}{reminder.description}", reply_markup=buttons)
         return True
     except (Forbidden, BadRequest):
         # The user blocked the bot, or the chat is gone: trying again cannot
@@ -230,7 +241,53 @@ async def _pending_or_cancel(chat_id: int, text: str, tz_name: str) -> str:
         return LIST_NOT_READ_TEXT
 
 
+async def _button(query: CallbackQuery, bot: Bot) -> None:
+    """A tap on Done, Snooze or Tomorrow under a reminder. The reminder's
+    text is read from the message the button is under. Telegram does not
+    send that message along when it is too old; then the tap gets a polite
+    "too old". After a tap the message is rewritten without buttons, so
+    the same reminder cannot be snoozed twice."""
+    async def tell(text: str | None = None) -> None:
+        # Stops the "loading" mark on the button. Not worth an error if it fails.
+        try:
+            await bot.answer_callback_query(query.id, text=text, show_alert=text is not None)
+        except TelegramError:
+            logger.warning("Could not answer a button tap")
+
+    kind, fire_at = read_button(query.data or "")
+    message = query.message
+    text = getattr(message, "text", None)
+    if kind is None or not text or not text.startswith(REMINDER_PREFIX):
+        await tell(BUTTON_TOO_OLD_TEXT)
+        return
+    chat_id = message.chat.id
+    description = text[len(REMINDER_PREFIX):]
+    try:
+        tz_name = await _own_zone(chat_id) or os.environ.get("DEFAULT_TIMEZONE", "UTC")
+        again, new_text = button_outcome(kind, description, fire_at, tz_name, datetime.now(timezone.utc))
+        if again is not None:
+            # message_id: this reminder message. A second tap in the same
+            # minute, before the buttons are gone, saves the same entry again
+            # and not a second one.
+            await reminders.store_reminder(reminders.Reminder(
+                chat_id=chat_id, description=description, fire_at_utc=again, message_id=message.message_id
+            ))
+    except (httpx.HTTPError, RuntimeError):
+        logger.exception("Could not save a snoozed reminder for chat_id=%s", chat_id)
+        await tell(BUTTON_NOT_SAVED_TEXT)
+        return
+    try:
+        await bot.edit_message_text(new_text, chat_id=chat_id, message_id=message.message_id)
+    except TelegramError:
+        # It is saved (or done) all the same; only the message still shows its buttons.
+        logger.warning("Could not rewrite a reminder message after a button tap in chat_id=%s", chat_id)
+    await tell()
+
+
 async def _handle(update: Update, bot: Bot) -> None:
+    if update.callback_query is not None:
+        await _button(update.callback_query, bot)
+        return
     message = update.message
     if message is None:
         # An edited message is answered in a private chat; every other kind

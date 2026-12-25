@@ -43,6 +43,8 @@ I counted the calls in the code:
 | `/pending` | 1 | 3 (`GET` the time zone, `GET` the "old ones copied" mark, `ZRANGE` the chat's list) | 1 |
 | `/cancel 2` | 1 | 5 (the 3 of `/pending`, then `ZREM` from both lists) | 1 |
 | `/timezone Oslo` | 1 | 2 (`GET` the old zone, `SET` the new one) | 1 |
+| A tap on Done | 1 | 0 | 0 (the reminder message is rewritten) |
+| A tap on Snooze or Tomorrow | 1 | 3 (`GET` the time zone, `ZADD` into both lists) | 0 |
 | `/help`, `/about` | 1 | 0 | 1 |
 
 - The minute check alone: 60 x 24 x 30 = **43,200** Vercel calls and 43,200
