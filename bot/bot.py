@@ -44,7 +44,8 @@ START_TEXT = (
     "'next Monday 0800 gym'.\n\n"
     "Or say how long from now: 'call mom in 20 minutes', 'in 2 hours check the oven'.\n\n"
     "If your time is ambiguous (like '5' or '154' with no am/pm), I'll ask -- "
-    "I never guess. /about for details."
+    "I never guess.\n\n"
+    "/pending shows your reminders, /cancel 2 removes number 2. /about for details."
 )
 
 UNKNOWN_COMMAND_TEXT = "I do not know that command. Send /start to see what I can read."
@@ -52,17 +53,94 @@ TEXT_ONLY_TEXT = "I can only read text. Type the time and what to remind you of,
 EDITED_TEXT = "I do not read edited messages. Please send it again as a new message."
 
 
-def command_reply(text: str) -> str:
-    """The answer to a message that starts with '/'. Every command gets one,
-    so nobody is left thinking the bot is dead. '/help@ChronoSopiBot' (as
-    Telegram writes a command in a group) counts as '/help'."""
+# /pending and /cancel
+PENDING_PAGE = 10        # reminders on one page of /pending
+_LIST_TEXT_LENGTH = 100  # a longer reminder text is cut in the list, so a page fits in one Telegram message
+NO_REMINDERS_TEXT = "You have no reminders waiting. Send one like 'call mom at 5pm'."
+CANCEL_USAGE_TEXT = "Send /cancel and the number from /pending, like /cancel 2."
+JUST_WENT_OFF_TEXT = "That reminder has just gone off, so there was nothing left to cancel."
+LIST_NOT_READ_TEXT = "I could not read your reminders just now. Please try again in a minute."
+ONLINE_ONLY_TEXT = "/pending and /cancel work in the online bot only. A local copy keeps no reminders."
+
+
+def split_command(text: str) -> tuple[str, str]:
+    """'/Cancel@ChronoSopiBot 2' -> ('/cancel', '2'). '@ChronoSopiBot' is how
+    Telegram writes a command in a group."""
     words = text.split()
     command = words[0].split("@")[0].lower() if words else ""
+    return command, " ".join(words[1:])
+
+
+def command_reply(text: str) -> str:
+    """The answer to a message that starts with '/'. Every command gets one,
+    so nobody is left thinking the bot is dead. /pending and /cancel need
+    the stored reminders, so the online bot answers them itself
+    (api/index.py) before it comes here."""
+    command, _ = split_command(text)
     if command in ("/start", "/help"):
         return START_TEXT
     if command == "/about":
         return ABOUT_TEXT
+    if command in ("/pending", "/cancel"):
+        return ONLINE_ONLY_TEXT
     return UNKNOWN_COMMAND_TEXT
+
+
+def pending_reply(waiting: list[tuple[datetime, str]], tz_name: str, argument: str = "") -> str:
+    """The answer to /pending. waiting: (time, text) of each reminder,
+    earliest first. Reminders at the same minute share one time line. The
+    numbers run through all pages, so /cancel takes the number as shown."""
+    if not waiting:
+        return NO_REMINDERS_TEXT
+    pages = (len(waiting) + PENDING_PAGE - 1) // PENDING_PAGE
+    if argument and not argument.isdigit():
+        return "Send /pending, or /pending 2 for the second page."
+    page = int(argument) if argument else 1
+    if not 1 <= page <= pages:
+        return f"There is no page {argument}. Your list has {pages} page{'s' if pages > 1 else ''}: send /pending."
+    tz = ZoneInfo(tz_name)
+    lines = [f"Your reminders ({len(waiting)}), times in {tz_name}:"]
+    shown_time = None
+    first = (page - 1) * PENDING_PAGE
+    for number, (fire_at, text) in enumerate(waiting[first:first + PENDING_PAGE], start=first + 1):
+        local = fire_at.astimezone(tz)
+        when = f"{format_date(local.date())}, {local:%H:%M}"
+        if when != shown_time:
+            lines.append(when)
+            shown_time = when
+        if len(text) > _LIST_TEXT_LENGTH:
+            text = text[:_LIST_TEXT_LENGTH].rstrip() + "..."
+        lines.append(f"  {number}. {text}")
+    lines.append("")
+    lines.append(f"/cancel {first + 1} removes number {first + 1}.")
+    if pages > 1:
+        more = f" Send /pending {page + 1} for the next page." if page < pages else ""
+        lines.append(f"Page {page} of {pages}.{more}")
+    return "\n".join(lines)
+
+
+def cancel_choice(count: int, argument: str) -> tuple[int | None, str]:
+    """Which reminder '/cancel <argument>' means, counted from 0, or None
+    and the answer to send when it means none."""
+    if count == 0:
+        return None, NO_REMINDERS_TEXT
+    if not argument.isdigit():
+        return None, CANCEL_USAGE_TEXT
+    if not 1 <= int(argument) <= count:
+        some = "1 reminder" if count == 1 else f"{count} reminders"
+        return None, f"There is no reminder {argument}. You have {some}: send /pending to see the numbers."
+    return int(argument) - 1, ""
+
+
+def cancelled_reply(fire_at_utc: datetime, text: str, tz_name: str) -> str:
+    """Says what was cancelled, so a wrong number is seen at once, and gives
+    a ready line to set it again."""
+    local = fire_at_utc.astimezone(ZoneInfo(tz_name))
+    return (
+        f"Cancelled: '{text}' on {format_date(local.date())} at {local:%H:%M} ({tz_name}).\n"
+        "To set it again, send this:\n"
+        f"  • {text} {local.date().isoformat()} at {local:%H%M}"
+    )
 
 
 def _load_dotenv(path: str = ".env") -> None:

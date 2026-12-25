@@ -498,3 +498,84 @@ class TestWhenSomethingIsDown:
         with patch("api.index.Bot.send_message", new_callable=AsyncMock, side_effect=NetworkError("down")):
             resp = _post(client, "/start")
         assert resp.status_code == 200
+
+
+class TestPendingAndCancel:
+    @staticmethod
+    def _stored(*texts):
+        from datetime import datetime, timezone
+
+        import reminders
+
+        when = datetime(2027, 6, 3, 5, 0, tzinfo=timezone.utc)  # 13:00 in Manila
+        return [reminders.Reminder(999, text, when, message_id=n, raw=f"raw {n}") for n, text in enumerate(texts)]
+
+    def _send(self, client, text, stored, cancel_result=True):
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.list_reminders", new_callable=AsyncMock, return_value=stored) as listed,
+            patch("api.index.reminders.cancel_reminder", new_callable=AsyncMock, return_value=cancel_result) as cancel,
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store,
+        ):
+            resp = _post(client, text)
+        assert resp.status_code == 200
+        store.assert_not_awaited()
+        listed.assert_awaited_once_with(999)
+        send.assert_awaited_once()
+        return send.await_args.args[-1], cancel
+
+    def test_pending_lists_this_chats_reminders(self, client):
+        reply, cancel = self._send(client, "/pending", self._stored("call mom", "pay rent"))
+        assert reply.splitlines()[:4] == [
+            "Your reminders (2), times in Asia/Manila:",
+            "Thu 3 Jun 2027, 13:00",
+            "  1. call mom",
+            "  2. pay rent",
+        ]
+        cancel.assert_not_awaited()
+
+    def test_cancel_removes_the_numbered_one_and_names_it(self, client):
+        stored = self._stored("call mom", "pay rent")
+        reply, cancel = self._send(client, "/cancel 2", stored)
+        cancel.assert_awaited_once_with(stored[1])
+        assert reply.startswith("Cancelled: 'pay rent' on Thu 3 Jun 2027 at 13:00 (Asia/Manila).")
+        assert reply.endswith("  • pay rent 2027-06-03 at 1300")
+
+    def test_cancel_with_a_wrong_number_removes_nothing(self, client):
+        from bot.bot import CANCEL_USAGE_TEXT
+
+        for text, want in [("/cancel", CANCEL_USAGE_TEXT), ("/cancel all", CANCEL_USAGE_TEXT)]:
+            reply, cancel = self._send(client, text, self._stored("call mom"))
+            assert reply == want
+            cancel.assert_not_awaited()
+        reply, cancel = self._send(client, "/cancel 5", self._stored("call mom"))
+        assert reply.startswith("There is no reminder 5. You have 1 reminder:")
+        cancel.assert_not_awaited()
+
+    def test_cancel_a_reminder_that_went_off_a_moment_ago(self, client):
+        from bot.bot import JUST_WENT_OFF_TEXT
+
+        reply, _ = self._send(client, "/cancel 1", self._stored("call mom"), cancel_result=False)
+        assert reply == JUST_WENT_OFF_TEXT
+
+    @pytest.mark.parametrize("text", ["/pending", "/cancel 1"])
+    def test_storage_down_gets_an_answer_and_no_error(self, client, text):
+        import httpx
+
+        from bot.bot import LIST_NOT_READ_TEXT
+
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.list_reminders", new_callable=AsyncMock, side_effect=httpx.ConnectTimeout("slow")),
+        ):
+            resp = _post(client, text)
+        assert resp.status_code == 200
+        send.assert_awaited_once_with(999, LIST_NOT_READ_TEXT)
+
+    def test_a_new_reminder_remembers_which_message_asked_for_it(self, client):
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock),
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store,
+        ):
+            _post(client, "call mom tomorrow at 5pm")
+        assert store.await_args.args[0].message_id == 1

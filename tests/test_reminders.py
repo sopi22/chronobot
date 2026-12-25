@@ -21,8 +21,10 @@ def _fake_redis(members, zrem_results):
         calls.append(args)
         if args[0] == "ZRANGEBYSCORE":
             return members
-        if args[0] == "ZREM":
+        if args[0] == "ZREM" and args[1] == "chronobot:reminders":
             return next(zrem)
+        if args[0] == "ZREM" and args[1].startswith("chronobot:u:"):
+            return 1  # tidying a chat's own list
         raise AssertionError(args)
 
     return command, calls
@@ -84,10 +86,12 @@ def test_far_ahead_reminder_is_stored_with_no_expiry():
     env = {"UPSTASH_REDIS_REST_URL": "https://example.invalid", "UPSTASH_REDIS_REST_TOKEN": "x"}
     with patch("reminders._redis_command", new=command), patch.dict("os.environ", env, clear=False):
         asyncio.run(reminders.store_reminder(reminders.Reminder(1, "renew passport", far)))
-    assert len(calls) == 1
+    # one ZADD into the shared list, one into the chat's own list
+    assert len(calls) == 2
     name, key, score, member = calls[0]
     assert (name, key, score) == ("ZADD", "chronobot:reminders", far.timestamp())
     assert json.loads(member)["fire_at_utc"] == "2075-06-02T01:00:00+00:00"
+    assert calls[1] == ("ZADD", "chronobot:u:1", far.timestamp(), member)
 
 
 def test_a_big_burst_is_popped_and_each_one_checked():
@@ -96,7 +100,9 @@ def test_a_big_burst_is_popped_and_each_one_checked():
     with patch("reminders._redis_command", new=command):
         due = _run()
     assert len(due) == 149  # the last one was taken by another check
-    assert sum(1 for c in calls if c[0] == "ZREM") == 150
+    assert sum(1 for c in calls if c[:2] == ("ZREM", "chronobot:reminders")) == 150
+    # only the 149 it took are tidied off their chats' lists
+    assert sum(1 for c in calls if c[0] == "ZREM" and c[1].startswith("chronobot:u:")) == 149
 
 
 def test_one_entry_that_cannot_be_read_does_not_lose_the_others():
@@ -140,3 +146,176 @@ def test_storage_down_for_every_removal_is_still_an_error():
 
     with patch("reminders._redis_command", new=down), pytest.raises(httpx.ConnectError):
         _run()
+
+
+# ---- /pending and /cancel: a small Redis in memory, so the two lists can be
+# checked together (save, list, cancel, go off).
+
+class _MemoryRedis:
+    def __init__(self):
+        self.sets = {}      # key -> {member: score}
+        self.values = {}
+        self.calls = []
+        self.fail = None    # a function(args) -> True to make that call fail
+
+    async def command(self, client, url, token, *args):
+        import httpx
+
+        self.calls.append(args)
+        if self.fail and self.fail(args):
+            raise httpx.ReadTimeout("slow")
+        name, key = args[0], args[1]
+        members = self.sets.setdefault(key, {}) if name.startswith("Z") else None
+        if name == "ZADD":
+            members[args[3]] = args[2]
+            return 1
+        if name == "ZREM":
+            return 1 if members.pop(args[2], None) is not None else 0
+        if name == "ZRANGE":
+            return [m for m, _ in sorted(members.items(), key=lambda item: (item[1], item[0]))]
+        if name == "ZRANGEBYSCORE":
+            due = [m for m, score in sorted(members.items(), key=lambda item: (item[1], item[0])) if args[2] <= score <= args[3]]
+            return due[: args[6]]
+        if name == "ZREMRANGEBYSCORE":
+            old = [m for m, score in members.items() if args[2] <= score <= args[3]]
+            for m in old:
+                del members[m]
+            return len(old)
+        if name == "GET":
+            return self.values.get(key)
+        if name == "SET":
+            self.values[key] = args[2]
+            return "OK"
+        raise AssertionError(args)
+
+
+NOW = datetime(2026, 12, 14, 2, 0, tzinfo=timezone.utc)
+ENV = {"UPSTASH_REDIS_REST_URL": "https://example.invalid", "UPSTASH_REDIS_REST_TOKEN": "x"}
+
+
+def _at(hour, minute=0):
+    return datetime(2026, 12, 14, hour, minute, tzinfo=timezone.utc)
+
+
+def _do(redis, coroutine):
+    with patch("reminders._redis_command", new=redis.command), patch.dict("os.environ", ENV, clear=False):
+        return asyncio.run(coroutine)
+
+
+def _save(redis, chat_id, text, when, message_id):
+    _do(redis, reminders.store_reminder(reminders.Reminder(chat_id, text, when, message_id=message_id)))
+
+
+def _listed(redis, chat_id, now=NOW):
+    return [(r.description, r.fire_at_utc) for r in _do(redis, reminders.list_reminders(chat_id, now_utc=now))]
+
+
+def test_a_chat_sees_only_its_own_reminders_earliest_first():
+    redis = _MemoryRedis()
+    _save(redis, 1, "later", _at(9), 11)
+    _save(redis, 1, "sooner", _at(5), 12)
+    _save(redis, 2, "someone else", _at(6), 13)
+    assert _listed(redis, 1) == [("sooner", _at(5)), ("later", _at(9))]
+    assert _listed(redis, 2) == [("someone else", _at(6))]
+    assert _listed(redis, 3) == []
+
+
+def test_the_same_text_and_time_twice_is_two_reminders():
+    # Before, the two were one entry in storage, so one of them was lost.
+    redis = _MemoryRedis()
+    _save(redis, 1, "take medicine", _at(5), 11)
+    _save(redis, 1, "take medicine", _at(5), 12)
+    assert len(_listed(redis, 1)) == 2
+    assert len(_do(redis, reminders.pop_due_reminders(now_utc=_at(5, 1)))) == 2
+
+
+def test_the_same_message_handled_twice_is_still_one_reminder():
+    # Telegram sends a message again when it got no answer.
+    redis = _MemoryRedis()
+    _save(redis, 1, "take medicine", _at(5), 11)
+    _save(redis, 1, "take medicine", _at(5), 11)
+    assert len(_listed(redis, 1)) == 1
+
+
+def test_a_cancelled_reminder_does_not_go_off():
+    redis = _MemoryRedis()
+    _save(redis, 1, "keep", _at(5), 11)
+    _save(redis, 1, "drop", _at(5), 12)
+    drop = [r for r in _do(redis, reminders.list_reminders(1, now_utc=NOW)) if r.description == "drop"][0]
+    assert _do(redis, reminders.cancel_reminder(drop)) is True
+    assert _listed(redis, 1) == [("keep", _at(5))]
+    assert [r.description for r in _do(redis, reminders.pop_due_reminders(now_utc=_at(5, 1)))] == ["keep"]
+
+
+def test_cancelling_a_reminder_that_just_went_off_says_so():
+    redis = _MemoryRedis()
+    _save(redis, 1, "tea", _at(5), 11)
+    tea = _do(redis, reminders.list_reminders(1, now_utc=NOW))[0]
+    assert len(_do(redis, reminders.pop_due_reminders(now_utc=_at(5, 1)))) == 1
+    assert _do(redis, reminders.cancel_reminder(tea)) is False
+
+
+def test_a_reminder_that_went_off_leaves_the_list():
+    redis = _MemoryRedis()
+    _save(redis, 1, "tea", _at(5), 11)
+    _do(redis, reminders.pop_due_reminders(now_utc=_at(5, 1)))
+    assert _listed(redis, 1, now=_at(5, 2)) == []
+    assert redis.sets["chronobot:u:1"] == {}
+
+
+def test_reminders_saved_before_the_update_are_copied_in_once():
+    redis = _MemoryRedis()
+    old = _member(1, "saved by the old bot")
+    redis.sets["chronobot:reminders"] = {old: datetime(2026, 11, 4, 15, 0, tzinfo=timezone.utc).timestamp()}
+    now = datetime(2026, 11, 4, 14, 0, tzinfo=timezone.utc)
+    assert [d for d, _ in _listed(redis, 1, now=now)] == ["saved by the old bot"]
+    assert redis.values["chronobot:moved"] == "1"
+    before = len(redis.calls)
+    _listed(redis, 1, now=now)
+    # the second time: one GET for the mark, one ZRANGE for the list
+    assert [c[0] for c in redis.calls[before:]] == ["GET", "ZRANGE"]
+    # and the old one still goes off, and can be cancelled
+    reminder = _do(redis, reminders.list_reminders(1, now_utc=now))[0]
+    assert _do(redis, reminders.cancel_reminder(reminder)) is True
+    assert redis.sets["chronobot:reminders"] == {}
+
+
+def test_a_copy_that_stops_halfway_is_done_again_next_time():
+    redis = _MemoryRedis()
+    import httpx
+    import pytest
+
+    # _member() is a reminder for 4 Nov 2026, 15:00 UTC
+    now = datetime(2026, 11, 4, 14, 0, tzinfo=timezone.utc)
+    redis.sets["chronobot:reminders"] = {_member(1, "old"): datetime(2026, 11, 4, 15, 0, tzinfo=timezone.utc).timestamp()}
+    redis.fail = lambda args: args[0] == "ZADD"
+    with pytest.raises(httpx.ReadTimeout):
+        _listed(redis, 1, now=now)
+    assert "chronobot:moved" not in redis.values
+    redis.fail = None
+    assert [d for d, _ in _listed(redis, 1, now=now)] == ["old"]
+
+
+def test_the_chats_own_list_failing_does_not_lose_the_reminder():
+    redis = _MemoryRedis()
+    redis.fail = lambda args: args[1].startswith("chronobot:u:")
+    _save(redis, 1, "tea", _at(5), 11)          # no error for the user
+    redis.fail = None
+    assert [r.description for r in _do(redis, reminders.pop_due_reminders(now_utc=_at(5, 1)))] == ["tea"]
+
+
+def test_a_leftover_from_a_failed_tidy_is_hidden_and_removed():
+    redis = _MemoryRedis()
+    _save(redis, 1, "went off long ago", _at(1), 11)
+    del redis.sets["chronobot:reminders"]       # it was sent; only the chat's list still has it
+    _save(redis, 1, "still waiting", _at(9), 12)
+    redis.values["chronobot:moved"] = "1"
+    assert _listed(redis, 1, now=_at(4)) == [("still waiting", _at(9))]
+    assert len(redis.sets["chronobot:u:1"]) == 1
+
+
+def test_one_unreadable_entry_does_not_hide_the_others():
+    redis = _MemoryRedis()
+    _save(redis, 1, "fine", _at(5), 11)
+    redis.sets["chronobot:u:1"]["not json"] = _at(6).timestamp()
+    assert _listed(redis, 1) == [("fine", _at(5))]

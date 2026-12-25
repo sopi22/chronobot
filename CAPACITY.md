@@ -37,13 +37,18 @@ I counted the calls in the code:
 | What happens | Vercel calls | Redis commands | Telegram messages |
 |---|---|---|---|
 | The minute check, nothing due | 1 | 1 (`ZRANGEBYSCORE`) | 0 |
-| A message that sets a reminder | 1 | 1 (`ZADD`) | 1 (the answer) |
+| A message that sets a reminder | 1 | 2 (`ZADD` into the shared list and into the chat's own list) | 1 (the answer) |
 | A message that asks or refuses | 1 | 0 | 1 |
-| A reminder going off | 0 (it rides on the minute check) | 1 (`ZREM`) | 1 |
+| A reminder going off | 0 (it rides on the minute check) | 2 (`ZREM` from both lists) | 1 |
+| `/pending` | 1 | 2 (`GET` the "old ones copied" mark, `ZRANGE` the chat's list) | 1 |
+| `/cancel 2` | 1 | 4 (the 2 of `/pending`, then `ZREM` from both lists) | 1 |
 
 - The minute check alone: 60 x 24 x 30 = **43,200** Vercel calls and 43,200
   Redis commands a month, even with no users.
-- One reminder: 2 Redis commands (one to save it, one to take it out).
+- One reminder: 4 Redis commands (two to save it, two to take it out). It
+  was 2 before `/pending` and `/cancel`: each chat now has its own list
+  beside the shared one, so the bot can show a chat its reminders without
+  reading everybody's.
 - Storage: one saved reminder is a short JSON text, about 150 to 650 bytes
   (the text can be up to 500 characters). 250 MB holds roughly 400,000 to
   1,500,000 waiting reminders.
@@ -56,11 +61,12 @@ I counted the calls in the code:
 Say an active user sends 4 messages a day and sets 2 reminders a day. That is
 about 120 messages and 60 reminders a month.
 
-- Upstash: (500,000 - 43,200) / (60 x 2) = about **3,800 users**.
+- Upstash: (500,000 - 43,200) / (60 x 4) = about **1,900 users**. (3,800
+  before the per-chat lists.)
 - Vercel calls: (1,000,000 - 43,200) / 120 = about 8,000 users.
 - Telegram: no problem at this size.
 
-So the free setup carries roughly **3,000 to 4,000 active users**, and
+So the free setup carries roughly **1,500 to 2,000 active users**, and
 Upstash's commands run out first. Light users cost much less. Vercel's Active
 CPU could be the real first limit, but I need the dashboard numbers to know.
 
