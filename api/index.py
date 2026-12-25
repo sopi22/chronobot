@@ -29,7 +29,7 @@ from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
 from telegram.request import HTTPXRequest
 
 import reminders
-from bot.bot import ABOUT_TEXT, START_TEXT, plan_reminder
+from bot.bot import EDITED_TEXT, TEXT_ONLY_TEXT, command_reply, plan_reminder
 
 logger = logging.getLogger(__name__)
 
@@ -84,8 +84,7 @@ def _webhook():
 
     bot = Bot(os.environ["TELEGRAM_BOT_TOKEN"])
     update = Update.de_json(request.get_json(force=True), bot)
-    if update.message and update.message.text:
-        asyncio.run(_handle(update, bot))
+    asyncio.run(_handle(update, bot))
     return "", 200
 
 
@@ -158,17 +157,26 @@ async def _keep_for_next_check(reminder: reminders.Reminder, why: str) -> None:
 
 
 async def _handle(update: Update, bot: Bot) -> None:
-    text = update.message.text
-    chat_id = update.message.chat_id
+    message = update.message
+    if message is None:
+        # An edited message is answered in a private chat; every other kind
+        # of update (a channel post, a member joining) is not for the bot.
+        edited = update.edited_message
+        if edited is not None and edited.chat.type == "private":
+            await bot.send_message(edited.chat_id, EDITED_TEXT)
+        return
+    text = message.text
+    chat_id = message.chat_id
     default_tz = os.environ.get("DEFAULT_TIMEZONE", "UTC")
 
+    if not text:
+        # A photo, voice message, sticker and the like. Answered only in a
+        # private chat, so the bot does not talk into a group about every picture.
+        if message.chat.type == "private":
+            await bot.send_message(chat_id, TEXT_ONLY_TEXT)
+        return
     if text.startswith("/"):
-        if text.startswith("/start"):
-            await bot.send_message(chat_id, START_TEXT)
-        elif text.startswith("/about"):
-            await bot.send_message(chat_id, ABOUT_TEXT)
-        # Any other command: silently ignored, same as the polling bot
-        # (no handler registered for it there either).
+        await bot.send_message(chat_id, command_reply(text))
         return
 
     plan = plan_reminder(text, default_tz, datetime.now(timezone.utc))

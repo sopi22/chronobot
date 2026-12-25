@@ -17,7 +17,7 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from telegram import Update
-from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
+from telegram.ext import Application, ContextTypes, MessageHandler, filters
 
 from chrono_engine.canonical import ParsedTime, Status, TzPolicy
 from chrono_engine.dates import UNIT_WORDS, find_date, format_date, looks_like_month, unread_date_part
@@ -44,6 +44,23 @@ START_TEXT = (
     "If your time is ambiguous (like '5' or '154' with no am/pm), I'll ask -- "
     "I never guess. /about for details."
 )
+
+UNKNOWN_COMMAND_TEXT = "I do not know that command. Send /start to see what I can read."
+TEXT_ONLY_TEXT = "I can only read text. Type the time and what to remind you of, like 'call mom at 5pm'."
+EDITED_TEXT = "I do not read edited messages. Please send it again as a new message."
+
+
+def command_reply(text: str) -> str:
+    """The answer to a message that starts with '/'. Every command gets one,
+    so nobody is left thinking the bot is dead. '/help@ChronoSopiBot' (as
+    Telegram writes a command in a group) counts as '/help'."""
+    words = text.split()
+    command = words[0].split("@")[0].lower() if words else ""
+    if command in ("/start", "/help"):
+        return START_TEXT
+    if command == "/about":
+        return ABOUT_TEXT
+    return UNKNOWN_COMMAND_TEXT
 
 
 def _load_dotenv(path: str = ".env") -> None:
@@ -416,17 +433,21 @@ def _confirm(description, day, hour, minute, tz_name, status) -> str:
     return f"✅ {when} ({tz_name})"
 
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.message.reply_text(START_TEXT)
-
-
-async def about(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.message.reply_text(ABOUT_TEXT)
+async def command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await update.effective_message.reply_text(command_reply(update.effective_message.text or ""))
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    plan = plan_reminder(update.message.text or "", context.bot_data["default_tz"], datetime.now(timezone.utc))
-    await update.message.reply_text(plan.reply)
+    plan = plan_reminder(update.effective_message.text or "", context.bot_data["default_tz"], datetime.now(timezone.utc))
+    await update.effective_message.reply_text(plan.reply)
+
+
+async def text_only(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await update.effective_message.reply_text(TEXT_ONLY_TEXT)
+
+
+async def edited(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await update.effective_message.reply_text(EDITED_TEXT)
 
 
 def build_application() -> Application:
@@ -441,9 +462,15 @@ def build_application() -> Application:
 
     application = Application.builder().token(token).build()
     application.bot_data["default_tz"] = default_tz
-    application.add_handler(CommandHandler("start", start))
-    application.add_handler(CommandHandler("about", about))
-    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+    # The first handler that fits takes the message. A photo, voice message
+    # or sticker and an edited message are answered only in a private chat,
+    # so the bot does not talk into a group about every picture.
+    new = filters.UpdateType.MESSAGE
+    private = filters.ChatType.PRIVATE
+    application.add_handler(MessageHandler(filters.UpdateType.EDITED_MESSAGE & private, edited))
+    application.add_handler(MessageHandler(new & filters.COMMAND, command))
+    application.add_handler(MessageHandler(new & filters.TEXT, handle_message))
+    application.add_handler(MessageHandler(new & private, text_only))
     return application
 
 

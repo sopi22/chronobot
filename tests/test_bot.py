@@ -213,3 +213,50 @@ class TestSafetyNet:
         assert (_local(plan), plan.description) == ("2027-06-04 13:00", "call mom")
         plan = plan_reminder("dentist 2 weeks and 3 days from now at 1500", TZ, NOW)
         assert (_local(plan), plan.description) == ("2026-12-31 15:00", "dentist")
+
+
+class TestEveryMessageGetsAnAnswer:
+    """The local bot (long-polling) answers as the online one does."""
+
+    def _handler_for(self, update_dict, monkeypatch):
+        from telegram import Update
+
+        from bot.bot import build_application
+
+        monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456:fake-token-not-real")
+        application = build_application()
+        update = Update.de_json(update_dict, application.bot)
+        for handler in application.handlers[0]:
+            if handler.check_update(update):
+                return handler.callback.__name__
+        return None
+
+    @staticmethod
+    def _msg(chat_type="private", **content):
+        return {"message_id": 1, "date": 0, "chat": {"id": 9, "type": chat_type}, **content}
+
+    def test_which_answer_each_kind_of_message_gets(self, monkeypatch):
+        photo = {"photo": [{"file_id": "f", "file_unique_id": "u", "width": 1, "height": 1}]}
+        command = {"text": "/help", "entities": [{"type": "bot_command", "offset": 0, "length": 5}]}
+        cases = [
+            ({"message": self._msg(text="call mom at 5pm")}, "handle_message"),
+            ({"message": self._msg(**command)}, "command"),
+            ({"message": self._msg(**photo)}, "text_only"),
+            ({"message": self._msg("group", **photo)}, None),
+            ({"edited_message": self._msg(text="call mom at 6pm", edit_date=1)}, "edited"),
+            ({"edited_message": self._msg(**command, edit_date=1)}, "edited"),
+            ({"edited_message": self._msg("group", text="6pm", edit_date=1)}, None),
+        ]
+        for n, (update, want) in enumerate(cases):
+            assert self._handler_for({"update_id": n, **update}, monkeypatch) == want, update
+
+    def test_command_answers(self):
+        from bot.bot import ABOUT_TEXT, START_TEXT, UNKNOWN_COMMAND_TEXT, command_reply
+
+        assert command_reply("/start") == START_TEXT
+        assert command_reply("/help") == START_TEXT
+        assert command_reply("/help@ChronoSopiBot now") == START_TEXT
+        assert command_reply("/about") == ABOUT_TEXT
+        assert command_reply("/foo") == UNKNOWN_COMMAND_TEXT
+        assert command_reply("/startfoo") == UNKNOWN_COMMAND_TEXT
+        assert command_reply("/") == UNKNOWN_COMMAND_TEXT

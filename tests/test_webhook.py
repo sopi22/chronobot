@@ -70,11 +70,72 @@ class TestCommands:
             _post(client, "/about")
             send.assert_awaited_once()
 
-    def test_unknown_command_silently_ignored(self, client):
+    def test_help_answers_like_start(self, client):
+        from bot.bot import START_TEXT
+
+        for text in ("/help", "/help@ChronoSopiBot", "/HELP"):
+            with patch("api.index.Bot.send_message", new_callable=AsyncMock) as send:
+                resp = _post(client, text)
+                assert resp.status_code == 200
+                send.assert_awaited_once_with(999, START_TEXT)
+
+    def test_unknown_command_gets_a_short_answer(self, client):
+        from bot.bot import UNKNOWN_COMMAND_TEXT
+
         with patch("api.index.Bot.send_message", new_callable=AsyncMock) as send:
             resp = _post(client, "/foo")
             assert resp.status_code == 200
-            send.assert_not_awaited()
+            send.assert_awaited_once_with(999, UNKNOWN_COMMAND_TEXT)
+
+
+def _post_update(client, update: dict):
+    return client.post("/api/webhook", json=update, headers={"X-Telegram-Bot-Api-Secret-Token": "test-secret"})
+
+
+def _message(chat_type: str = "private", **content) -> dict:
+    return {"message_id": 1, "date": 0, "chat": {"id": 999, "type": chat_type}, **content}
+
+
+_PHOTO = {"photo": [{"file_id": "f", "file_unique_id": "u", "width": 10, "height": 10}]}
+_VOICE = {"voice": {"file_id": "f", "file_unique_id": "u", "duration": 2}}
+_STICKER = {"sticker": {"file_id": "f", "file_unique_id": "u", "width": 10, "height": 10, "is_animated": False, "is_video": False, "type": "regular"}}
+
+
+class TestNotAPlainTextMessage:
+    @pytest.mark.parametrize("content", [_PHOTO, _VOICE, _STICKER], ids=["photo", "voice", "sticker"])
+    def test_photo_voice_or_sticker_is_told_text_only(self, client, content):
+        from bot.bot import TEXT_ONLY_TEXT
+
+        with patch("api.index.Bot.send_message", new_callable=AsyncMock) as send:
+            resp = _post_update(client, {"update_id": 1, "message": _message(**content)})
+        assert resp.status_code == 200
+        send.assert_awaited_once_with(999, TEXT_ONLY_TEXT)
+
+    def test_edited_message_is_told_to_send_again_and_sets_no_reminder(self, client):
+        from bot.bot import EDITED_TEXT
+
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store,
+        ):
+            resp = _post_update(client, {"update_id": 1, "edited_message": _message(text="call mom tomorrow at 5pm", edit_date=1)})
+        assert resp.status_code == 200
+        send.assert_awaited_once_with(999, EDITED_TEXT)
+        store.assert_not_awaited()
+
+    def test_in_a_group_a_photo_or_an_edit_gets_no_answer(self, client):
+        with patch("api.index.Bot.send_message", new_callable=AsyncMock) as send:
+            _post_update(client, {"update_id": 1, "message": _message("group", **_PHOTO)})
+            _post_update(client, {"update_id": 2, "edited_message": _message("supergroup", text="5pm", edit_date=1)})
+        send.assert_not_awaited()
+
+    def test_an_update_that_is_not_a_message_is_left_alone(self, client):
+        with patch("api.index.Bot.send_message", new_callable=AsyncMock) as send:
+            resp = _post_update(client, {"update_id": 1, "channel_post": _message("channel", text="5pm")})
+            assert resp.status_code == 200
+            resp = _post_update(client, {"update_id": 2})
+            assert resp.status_code == 200
+        send.assert_not_awaited()
 
 
 class TestTimeMessages:
