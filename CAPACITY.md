@@ -98,6 +98,30 @@ CPU could be the real first limit, but I need the dashboard numbers to know.
 - Reminders far ahead are safe in Redis: saving is a single `ZADD` with no
   `EXPIRE`, and nothing trims the sorted set. A test checks this.
 
+## When something fails (December 2026)
+
+- **Sending fails.** A reminder is taken out of Redis before it is sent. If
+  the send fails with a time out or a network error, it is put back and the
+  next check tries again, for up to one hour after its time. After that it
+  is given up and written to the log. It is not put back when the user has
+  blocked the bot or the chat is gone.
+- **A reminder can come twice.** A time out can mean Telegram did get the
+  message. Then the retry sends it again.
+- **One broken entry in Redis** no longer stops the others. It is dropped and
+  written to the log.
+- **Redis is down when you send a reminder.** The bot answers that it could
+  not save it.
+- Putting a reminder back costs one more Redis command for each try, so a
+  reminder that fails for a whole hour costs about 120 commands.
+
+### Limits I know about
+
+- If the function stops between taking reminders out of Redis and sending
+  them (for example Vercel ends it), those reminders are lost. Fixing this
+  needs more Redis commands for every reminder, so I left it.
+- If Redis goes down just when a failed reminder is put back, that reminder
+  is lost. It is written to the log.
+
 ## If it grows (prices read 13 December 2026)
 
 | Option | Price |
