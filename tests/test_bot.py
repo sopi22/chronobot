@@ -215,6 +215,137 @@ class TestSafetyNet:
         assert (_local(plan), plan.description) == ("2026-12-31 15:00", "dentist")
 
 
+class TestOnStaysInTheText:
+    @pytest.mark.parametrize(
+        "text, when, description",
+        [
+            ("turn the oven on at 5pm", "2026-12-14 17:00", "turn the oven on"),
+            ("turn the oven on 5pm", "2026-12-14 17:00", "turn the oven on"),
+            ("5pm turn the oven on", "2026-12-14 17:00", "turn the oven on"),
+            ("log on at 9am", "2026-12-15 09:00", "log on"),
+            ("turn the lights on tomorrow at 5pm", "2026-12-15 17:00", "turn the lights on"),
+            ("switch it on today 1700", "2026-12-14 17:00", "switch it on"),
+            ("turn the heater on in 3 days at 0900", "2026-12-17 09:00", "turn the heater on"),
+        ],
+    )
+    def test_on_is_part_of_the_text(self, text, when, description):
+        plan = plan_reminder(text, TZ, NOW)
+        assert (_local(plan), plan.description) == (when, description)
+
+    @pytest.mark.parametrize(
+        "text, when",
+        [
+            ("dentist on Friday at 5pm", "2026-12-18 17:00"),
+            ("dentist on 2028.06.02 at 1pm", "2028-06-02 13:00"),
+            ("study on June 2, 2028 at 9am", "2028-06-02 09:00"),
+            ("call mom at 5pm on Friday", "2026-12-18 17:00"),
+        ],
+    )
+    def test_on_before_a_day_or_a_date_still_goes(self, text, when):
+        plan = plan_reminder(text, TZ, NOW)
+        assert _local(plan) == when
+        assert not plan.description.endswith(" on")
+
+
+class TestTwoTimes:
+    def test_two_times_ask_and_set_nothing(self):
+        plan = plan_reminder("call mom at 5pm and dad at 6pm", TZ, NOW)
+        assert (plan.kind, plan.reasons, plan.fire_at_utc) == ("ask", ("two times",), None)
+        assert "more than one time in that (17:00, 18:00)" in plan.reply
+        assert plan.reply.splitlines()[1:] == [
+            "  • call mom at 5pm and dad at 6pm 2026-12-14 at 1700",
+            "  • call mom at 5pm and dad at 6pm 2026-12-14 at 1800",
+        ]
+
+    def test_an_offered_line_keeps_the_whole_text(self):
+        plan = plan_reminder("call mom at 5pm and dad at 6pm 2026-12-14 at 1700", TZ, NOW)
+        assert (plan.kind, _local(plan), plan.description) == (
+            "set", "2026-12-14 17:00", "call mom at 5pm and dad at 6pm",
+        )
+
+    def test_open_am_pm_lists_both_hours(self):
+        plan = plan_reminder("call mom at 5 and dad at 6pm", TZ, NOW)
+        assert plan.reasons == ("two times",)
+        assert "(05:00, 17:00, 18:00)" in plan.reply
+        assert len(plan.reply.splitlines()) == 4
+
+    def test_unclear_date_and_two_times_ask_together(self):
+        plan = plan_reminder("dentist 2/6/2028 9am or 10am", TZ, NOW)
+        assert plan.reasons == ("day/month order", "two times")
+        assert len(plan.reply.splitlines()) == 5  # 2 dates x 2 times
+
+    @pytest.mark.parametrize(
+        "text, description",
+        [
+            ("call 911 at 5pm", "call 911"),
+            ("pay 13.54 for lunch at 5pm", "pay 13.54 for lunch"),
+            ("call mom at 5pm, yes at 5pm", "call mom at 5pm, yes"),
+        ],
+    )
+    def test_an_amount_or_the_same_time_twice_is_not_a_second_time(self, text, description):
+        plan = plan_reminder(text, TZ, NOW)
+        assert (plan.kind, _local(plan), plan.description) == ("set", "2026-12-14 17:00", description)
+
+
+class TestFromNow:
+    def test_counted_from_the_current_minute(self):
+        now = datetime(2026, 12, 14, 10, 0, 40, tzinfo=ZoneInfo(TZ))
+        plan = plan_reminder("test reminder in 2 minutes", TZ, now)
+        assert (plan.kind, plan.description) == ("set", "test reminder")
+        assert plan.fire_at_utc == datetime(2026, 12, 14, 10, 2, tzinfo=ZoneInfo(TZ))
+        assert plan.reply == "✅ 'test reminder' on Mon 14 Dec 2026 at 10:02 (Asia/Manila)"
+
+    def test_hours_are_real_hours_across_a_clock_change(self):
+        # New York, 1 Nov 2026: at 02:00 the clocks go back to 01:00.
+        zone = ZoneInfo("America/New_York")
+        now = datetime(2026, 11, 1, 0, 30, tzinfo=zone)
+        plan = plan_reminder("call mom in 3 hours", "America/New_York", now)
+        assert (plan.fire_at_utc - now).total_seconds() == 3 * 3600
+        assert "at 02:30" in plan.reply
+
+    def test_on_before_the_time_stays_in_the_text(self):
+        plan = plan_reminder("turn the oven on in 10 minutes", TZ, NOW)
+        assert (_local(plan), plan.description) == ("2026-12-14 10:10", "turn the oven on")
+        plan = plan_reminder("remind me, in 5 minutes, to check the rice!", TZ, NOW)
+        assert plan.description == "remind me to check the rice"
+
+    def test_a_name_that_looks_like_a_minute_is_not_one(self):
+        plan = plan_reminder("dinner in Amin house", TZ, NOW)
+        assert (plan.kind, plan.reasons) == ("refuse", ("bad time",))
+
+    def test_text_on_two_lines_gives_one_line_to_send_back(self):
+        plan = plan_reminder("call mom at 5pm\nand dad at 6pm", TZ, NOW)
+        assert plan.reply.splitlines()[1] == "  • call mom at 5pm and dad at 6pm 2026-12-14 at 1700"
+
+    def test_a_very_long_number_is_refused_not_a_crash(self):
+        plan = plan_reminder(f"call in {'9' * 300}.5 hours", TZ, NOW)
+        assert (plan.kind, plan.reasons) == ("refuse", ("too far",))
+
+    def test_part_of_a_decimal_is_not_read_alone(self):
+        # "1,5 hours from now" must never become "5 hours from now".
+        plan = plan_reminder("call in 1,5 hours from now", TZ, NOW)
+        assert (plan.kind, plan.fire_at_utc) == ("refuse", None)
+
+    def test_no_text_still_sets_a_reminder(self):
+        plan = plan_reminder("in 2 minutes", TZ, NOW)
+        assert (plan.kind, _local(plan), plan.description) == ("set", "2026-12-14 10:02", "in 2 minutes")
+
+    def test_mixed_with_a_clock_time_asks_and_sets_nothing(self):
+        plan = plan_reminder("call mom in 30 mins at 5pm", TZ, NOW)
+        assert (plan.kind, plan.reasons, plan.fire_at_utc) == ("ask", ("two times",), None)
+        assert "'in 30 mins'" in plan.reply
+
+    @pytest.mark.parametrize(
+        "text, reason", [("call in 0 minutes", "bad time"), ("call in 10081 minutes", "too far")]
+    )
+    def test_zero_and_more_than_seven_days_are_refused(self, text, reason):
+        plan = plan_reminder(text, TZ, NOW)
+        assert (plan.kind, plan.reasons) == ("refuse", (reason,))
+
+    def test_seven_days_is_still_fine(self):
+        assert _local(plan_reminder("call in 10080 minutes", TZ, NOW)) == "2026-12-21 10:00"
+
+
 class TestEveryMessageGetsAnAnswer:
     """The local bot (long-polling) answers as the online one does."""
 
