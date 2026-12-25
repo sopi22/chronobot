@@ -443,6 +443,101 @@ class TestPendingAndCancel:
         assert command_reply("/cancel 2") == ONLINE_ONLY_TEXT
 
 
+class TestTimezone:
+    AT = datetime(2026, 12, 26, 6, 5, tzinfo=ZoneInfo("UTC"))
+
+    @pytest.mark.parametrize(
+        "argument, zone",
+        [
+            ("Oslo", "Europe/Oslo"), ("oslo", "Europe/Oslo"), ("Europe/Oslo", "Europe/Oslo"),
+            ("asia/manila", "Asia/Manila"), ("new york", "America/New_York"), ("New_York", "America/New_York"),
+            ("Ho Chi Minh", "Asia/Ho_Chi_Minh"), ("Mumbai", "Asia/Kolkata"), ("Cebu", "Asia/Manila"),
+            ("Istanbul", "Europe/Istanbul"), ("Buenos Aires", "America/Argentina/Buenos_Aires"),
+            ("utc", "UTC"), ("EST", "America/New_York"),
+            ("+8", "Etc/GMT-8"), ("UTC+8", "Etc/GMT-8"), ("gmt +08", "Etc/GMT-8"), ("-3", "Etc/GMT+3"),
+            ("+0", "UTC"), ("+14", "Etc/GMT-14"), ("-12", "Etc/GMT+12"),
+        ],
+    )
+    def test_cities_zone_names_and_hours_from_utc(self, argument, zone):
+        from bot.bot import find_zone
+
+        assert find_zone(argument) == (zone, "")
+        ZoneInfo(zone)  # a name the computer really knows
+
+    @pytest.mark.parametrize(
+        "argument, part_of_answer",
+        [
+            ("+5:30", "whole hours"), ("+15", "from -12 to +14"), ("-13", "from -12 to +14"),
+            ("xyzzy", "I do not know the time zone 'xyzzy'"), ("MST", "I do not know"), ("8", "I do not know"),
+            ("Asia/Manila; rm -rf", "I do not know"), ("../../etc/passwd", "I do not know"),
+        ],
+    )
+    def test_what_it_cannot_read_is_refused_with_a_reason(self, argument, part_of_answer):
+        from bot.bot import find_zone
+
+        zone, why_not = find_zone(argument)
+        assert zone is None and part_of_answer in why_not
+
+    def test_a_misspelled_city_gets_lines_to_send_back(self):
+        from bot.bot import find_zone, split_command
+
+        zone, why_not = find_zone("osloo")
+        assert zone is None
+        line = why_not.splitlines()[-1].strip()[2:]
+        assert line == "/timezone Europe/Oslo"
+        assert find_zone(split_command(line)[1])[0] == "Europe/Oslo"
+
+    def test_hours_from_utc_are_shown_the_right_way_round(self):
+        from bot.bot import timezone_reply, zone_label
+
+        # "Etc/GMT-8" is 8 hours AHEAD of UTC; nobody should have to know that.
+        assert zone_label("Etc/GMT-8") == "UTC+8"
+        assert zone_label("Etc/GMT+3") == "UTC-3"
+        assert zone_label("Europe/Oslo") == "Europe/Oslo"
+        zone, reply = timezone_reply("+8", "Asia/Manila", False, self.AT)
+        assert zone == "Etc/GMT-8"
+        assert reply.splitlines()[0] == "Your time zone is now UTC+8. It is 14:05 there now (Sat 26 Dec 2026)."
+        assert "no daylight saving" in reply
+
+    def test_no_argument_shows_the_zone_and_saves_nothing(self):
+        from bot.bot import timezone_reply
+
+        zone, reply = timezone_reply("", "Asia/Manila", False, self.AT)
+        assert zone is None
+        assert reply.startswith("You have not set a time zone, so I use Asia/Manila. It is 14:05 there now")
+        zone, reply = timezone_reply("  ", "Europe/Oslo", True, self.AT)
+        assert zone is None and reply.startswith("Your time zone is Europe/Oslo. It is 07:05 there now")
+
+    def test_a_new_zone_says_old_reminders_keep_their_moment(self):
+        from bot.bot import timezone_reply
+
+        zone, reply = timezone_reply("Oslo", "Asia/Manila", False, self.AT)
+        assert zone == "Europe/Oslo"
+        assert reply.splitlines() == [
+            "Your time zone is now Europe/Oslo. It is 07:05 there now (Sat 26 Dec 2026).",
+            "Reminders you already set keep their moment. /pending shows them in the new time.",
+        ]
+
+    def test_a_very_long_argument_is_refused(self):
+        from bot.bot import timezone_reply
+
+        zone, reply = timezone_reply("x" * 400, "Asia/Manila", False, self.AT)
+        assert zone is None and reply.startswith("That is too long")
+
+    def test_a_reminder_is_read_in_the_chats_own_zone(self):
+        # 10:00 in Manila is 03:00 in Oslo: "at 5pm" is today 17:00 Oslo time.
+        plan = plan_reminder("call mom at 5pm", "Europe/Oslo", NOW)
+        assert plan.reply == "✅ 'call mom' on Mon 14 Dec 2026 at 17:00 (Europe/Oslo)"
+        assert plan.fire_at_utc == datetime(2026, 12, 14, 16, 0, tzinfo=ZoneInfo("UTC"))
+        plan = plan_reminder("call mom at 1700 LT", "Etc/GMT-8", NOW)
+        assert plan.reply == "✅ 'call mom' on Mon 14 Dec 2026 at 17:00 (UTC+8)"
+
+    def test_the_local_bot_says_it_keeps_no_zone(self):
+        from bot.bot import ONLINE_ONLY_TEXT, command_reply
+
+        assert command_reply("/timezone Oslo") == ONLINE_ONLY_TEXT
+
+
 class TestEveryMessageGetsAnAnswer:
     """The local bot (long-polling) answers as the online one does."""
 

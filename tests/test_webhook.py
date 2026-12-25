@@ -20,6 +20,15 @@ def env(monkeypatch):
     monkeypatch.setenv("CRON_SECRET", "test-cron-secret")
 
 
+@pytest.fixture(autouse=True)
+def own_zone():
+    """The chat's own time zone is read from storage for every message that
+    has a time in it. In these tests the chat has chosen none, unless a test
+    sets own_zone.return_value."""
+    with patch("api.index.reminders.get_zone", new_callable=AsyncMock, return_value=None) as get_zone:
+        yield get_zone
+
+
 @pytest.fixture
 def client():
     app.config.update(TESTING=True)
@@ -579,3 +588,90 @@ class TestPendingAndCancel:
         ):
             _post(client, "call mom tomorrow at 5pm")
         assert store.await_args.args[0].message_id == 1
+
+
+class TestTimezone:
+    def test_a_reminder_uses_the_zone_the_chat_chose(self, client, own_zone):
+        from datetime import datetime, timezone
+
+        own_zone.return_value = "Europe/Oslo"
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store,
+        ):
+            _post(client, "call mom 2028-06-02 at 1700 LT")
+        assert send.await_args.args[-1].startswith("✅ 'call mom' on Fri 2 Jun 2028 at 17:00 (Europe/Oslo)")
+        # 17:00 in Oslo in summer is 15:00 UTC (it would be 09:00 UTC in Manila)
+        assert store.await_args.args[0].fire_at_utc == datetime(2028, 6, 2, 15, 0, tzinfo=timezone.utc)
+
+    def test_pending_shows_times_in_the_chats_zone(self, client, own_zone):
+        own_zone.return_value = "Europe/Oslo"
+        stored = TestPendingAndCancel._stored("call mom")
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.list_reminders", new_callable=AsyncMock, return_value=stored),
+        ):
+            _post(client, "/pending")
+        assert send.await_args.args[-1].splitlines()[:2] == [
+            "Your reminders (1), times in Europe/Oslo:",
+            "Thu 3 Jun 2027, 07:00",
+        ]
+
+    def test_setting_a_zone_saves_it_for_this_chat(self, client):
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.set_zone", new_callable=AsyncMock) as set_zone,
+        ):
+            _post(client, "/timezone Oslo")
+        set_zone.assert_awaited_once_with(999, "Europe/Oslo")
+        assert send.await_args.args[-1].startswith("Your time zone is now Europe/Oslo.")
+
+    @pytest.mark.parametrize("text", ["/timezone", "/timezone xyzzy", "/timezone +5:30"])
+    def test_showing_or_a_zone_it_cannot_read_saves_nothing(self, client, text):
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.set_zone", new_callable=AsyncMock) as set_zone,
+        ):
+            _post(client, text)
+        set_zone.assert_not_awaited()
+        send.assert_awaited_once()
+
+    def test_zone_cannot_be_read_no_reminder_is_set_in_the_wrong_zone(self, client, own_zone):
+        import httpx
+
+        from bot.bot import SETTINGS_NOT_READ_TEXT
+
+        own_zone.side_effect = httpx.ConnectTimeout("slow")
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store,
+        ):
+            resp = _post(client, "call mom tomorrow at 5pm")
+        assert resp.status_code == 200
+        store.assert_not_awaited()
+        send.assert_awaited_once_with(999, SETTINGS_NOT_READ_TEXT)
+
+    def test_zone_cannot_be_saved_says_so(self, client):
+        import httpx
+
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.set_zone", new_callable=AsyncMock, side_effect=httpx.ConnectTimeout("slow")),
+        ):
+            resp = _post(client, "/timezone Oslo")
+        assert resp.status_code == 200
+        assert send.await_args.args[-1].startswith("I could not save your time zone")
+
+    def test_a_saved_zone_this_computer_does_not_know_falls_back_to_the_default(self, client, own_zone):
+        own_zone.return_value = "Mars/Olympus_Mons"
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock),
+        ):
+            _post(client, "call mom 2028-06-02 at 1700 LT")
+        assert "(Asia/Manila)" in send.await_args.args[-1]
+
+    def test_help_does_not_read_the_zone(self, client, own_zone):
+        with patch("api.index.Bot.send_message", new_callable=AsyncMock):
+            _post(client, "/help")
+        own_zone.assert_not_awaited()

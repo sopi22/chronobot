@@ -21,6 +21,7 @@ import hmac
 import logging
 import os
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from flask import Flask, abort, request
 import httpx
@@ -33,6 +34,7 @@ from bot.bot import (
     EDITED_TEXT,
     JUST_WENT_OFF_TEXT,
     LIST_NOT_READ_TEXT,
+    SETTINGS_NOT_READ_TEXT,
     TEXT_ONLY_TEXT,
     cancel_choice,
     cancelled_reply,
@@ -40,6 +42,7 @@ from bot.bot import (
     pending_reply,
     plan_reminder,
     split_command,
+    timezone_reply,
 )
 
 logger = logging.getLogger(__name__)
@@ -179,6 +182,32 @@ async def _keep_for_next_check(reminder: reminders.Reminder, why: str) -> None:
         logger.exception("Could not put back the reminder for chat_id=%s", reminder.chat_id)
 
 
+async def _own_zone(chat_id: int) -> str | None:
+    """The zone the chat chose with /timezone. A saved name this computer
+    does not know (the zone data changed) counts as none, with a log line."""
+    zone = await reminders.get_zone(chat_id)
+    if zone is None:
+        return None
+    try:
+        ZoneInfo(zone)
+    except (KeyError, ValueError, OSError):
+        logger.error("chat_id=%s has a saved time zone that is not known here: %.80r", chat_id, zone)
+        return None
+    return zone
+
+
+async def _timezone(chat_id: int, text: str, current: str, own: bool) -> str:
+    zone, answer = timezone_reply(split_command(text)[1], current, own, datetime.now(timezone.utc))
+    if zone is None:
+        return answer
+    try:
+        await reminders.set_zone(chat_id, zone)
+    except (httpx.HTTPError, RuntimeError):
+        logger.exception("Could not save the time zone of chat_id=%s", chat_id)
+        return "I could not save your time zone just now. Please send it again in a minute."
+    return answer
+
+
 async def _pending_or_cancel(chat_id: int, text: str, tz_name: str) -> str:
     """The answer to /pending or /cancel. Both read the chat's own list.
     The number in /cancel is the place in that list right now. If a
@@ -220,14 +249,29 @@ async def _handle(update: Update, bot: Bot) -> None:
         if message.chat.type == "private":
             await bot.send_message(chat_id, TEXT_ONLY_TEXT)
         return
-    if text.startswith("/"):
-        if split_command(text)[0] in ("/pending", "/cancel"):
-            await bot.send_message(chat_id, await _pending_or_cancel(chat_id, text, default_tz))
-        else:
-            await bot.send_message(chat_id, command_reply(text))
+    command = split_command(text)[0] if text.startswith("/") else ""
+    if command and command not in ("/pending", "/cancel", "/timezone"):
+        await bot.send_message(chat_id, command_reply(text))
+        return
+    # Everything from here on shows or reads a clock time, so it needs the
+    # chat's own time zone. If that cannot be read, the bot does not carry
+    # on with the default one: a reminder at the wrong hour is worse than
+    # "send it again".
+    try:
+        own_zone = await _own_zone(chat_id)
+    except (httpx.HTTPError, RuntimeError):
+        logger.exception("Could not read the time zone of chat_id=%s", chat_id)
+        await bot.send_message(chat_id, SETTINGS_NOT_READ_TEXT)
+        return
+    tz_name = own_zone or default_tz
+    if command == "/timezone":
+        await bot.send_message(chat_id, await _timezone(chat_id, text, tz_name, own_zone is not None))
+        return
+    if command:
+        await bot.send_message(chat_id, await _pending_or_cancel(chat_id, text, tz_name))
         return
 
-    plan = plan_reminder(text, default_tz, datetime.now(timezone.utc))
+    plan = plan_reminder(text, tz_name, datetime.now(timezone.utc))
     reply = plan.reply
     if plan.fire_at_utc is not None:
         try:

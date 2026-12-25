@@ -319,3 +319,12 @@ def test_one_unreadable_entry_does_not_hide_the_others():
     _save(redis, 1, "fine", _at(5), 11)
     redis.sets["chronobot:u:1"]["not json"] = _at(6).timestamp()
     assert _listed(redis, 1) == [("fine", _at(5))]
+
+
+def test_a_chat_keeps_its_own_time_zone():
+    redis = _MemoryRedis()
+    assert _do(redis, reminders.get_zone(1)) is None
+    _do(redis, reminders.set_zone(1, "Europe/Oslo"))
+    assert _do(redis, reminders.get_zone(1)) == "Europe/Oslo"
+    assert _do(redis, reminders.get_zone(2)) is None
+    assert redis.values == {"chronobot:tz:1": "Europe/Oslo"}

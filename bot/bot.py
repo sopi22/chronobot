@@ -14,8 +14,9 @@ import os
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from difflib import get_close_matches
 from fractions import Fraction
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, available_timezones
 
 from telegram import Update
 from telegram.ext import Application, ContextTypes, MessageHandler, filters
@@ -45,7 +46,8 @@ START_TEXT = (
     "Or say how long from now: 'call mom in 20 minutes', 'in 2 hours check the oven'.\n\n"
     "If your time is ambiguous (like '5' or '154' with no am/pm), I'll ask -- "
     "I never guess.\n\n"
-    "/pending shows your reminders, /cancel 2 removes number 2. /about for details."
+    "/pending shows your reminders, /cancel 2 removes number 2, "
+    "/timezone sets your time zone. /about for details."
 )
 
 UNKNOWN_COMMAND_TEXT = "I do not know that command. Send /start to see what I can read."
@@ -60,7 +62,111 @@ NO_REMINDERS_TEXT = "You have no reminders waiting. Send one like 'call mom at 5
 CANCEL_USAGE_TEXT = "Send /cancel and the number from /pending, like /cancel 2."
 JUST_WENT_OFF_TEXT = "That reminder has just gone off, so there was nothing left to cancel."
 LIST_NOT_READ_TEXT = "I could not read your reminders just now. Please try again in a minute."
-ONLINE_ONLY_TEXT = "/pending and /cancel work in the online bot only. A local copy keeps no reminders."
+ONLINE_ONLY_TEXT = (
+    "/pending, /cancel and /timezone work in the online bot only. A local copy keeps no "
+    "reminders and uses the time zone in DEFAULT_TIMEZONE."
+)
+SETTINGS_NOT_READ_TEXT = "I could not read your time zone just now. Please send it again in a minute."
+
+# /timezone: big cities that are not a zone name themselves. Every city
+# that IS one ("Oslo" in Europe/Oslo) is found without this table.
+_CITY_ZONES = {
+    "cebu": "Asia/Manila", "davao": "Asia/Manila", "philippines": "Asia/Manila",
+    "mumbai": "Asia/Kolkata", "delhi": "Asia/Kolkata", "new delhi": "Asia/Kolkata", "bangalore": "Asia/Kolkata",
+    "beijing": "Asia/Shanghai", "osaka": "Asia/Tokyo", "busan": "Asia/Seoul", "hanoi": "Asia/Ho_Chi_Minh",
+    "abu dhabi": "Asia/Dubai", "jeddah": "Asia/Riyadh",
+    "rotterdam": "Europe/Amsterdam", "hamburg": "Europe/Berlin", "antwerp": "Europe/Brussels",
+    "houston": "America/Chicago", "san francisco": "America/Los_Angeles", "seattle": "America/Los_Angeles",
+    "washington": "America/New_York", "miami": "America/New_York", "boston": "America/New_York",
+    "utc": "UTC", "gmt": "UTC",
+    # What people mean by these is the place, with its summer time.
+    "est": "America/New_York", "edt": "America/New_York", "pst": "America/Los_Angeles", "pdt": "America/Los_Angeles",
+}
+_OFFSET_RE = re.compile(r"(?:utc|gmt)?\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?", re.IGNORECASE)
+TIMEZONE_HOW_TEXT = (
+    "Send a city (/timezone Oslo), a zone name (/timezone Europe/Oslo) "
+    "or the hours from UTC (/timezone +8)."
+)
+
+
+def zone_label(tz_name: str) -> str:
+    """The name to show. The standard name of a fixed offset has its sign
+    the wrong way round ("Etc/GMT-8" is 8 hours AHEAD of UTC), so it is
+    shown as "UTC+8"."""
+    if tz_name.startswith("Etc/GMT") and tz_name[7:8] in ("+", "-") and tz_name[8:].isdigit():
+        return f"UTC{'+' if tz_name[7] == '-' else '-'}{tz_name[8:]}"
+    return tz_name
+
+
+def _zone_names() -> tuple[dict[str, str], dict[str, str]]:
+    """(zone name in small letters -> zone name, city in small letters ->
+    zone name) from the time zone data. Built when /timezone is used, not
+    on every message."""
+    names = available_timezones()
+    # Only "Area/City" names. The old short ones ("EST", "MST") are fixed
+    # clocks with no summer time, which is not what people mean by them.
+    by_name = {name.lower(): name for name in names if "/" in name}
+    by_city: dict[str, str] = {}
+    for name in sorted(names, key=lambda n: (len(n), n)):
+        if "/" in name and not name.startswith(("Etc/", "SystemV/", "posix/", "right/")):
+            # Two zones for one city are two names for the same clock
+            # ("America/Argentina/Buenos_Aires" and "America/Buenos_Aires");
+            # the longer, newer name wins.
+            by_city[name.rsplit("/", 1)[1].replace("_", " ").lower()] = name
+    by_city.update(_CITY_ZONES)
+    return by_name, by_city
+
+
+def find_zone(argument: str) -> tuple[str | None, str]:
+    """The zone '/timezone <argument>' means, or None and why not."""
+    wanted = " ".join(argument.replace("_", " ").split()).lower()
+    offset = _OFFSET_RE.fullmatch(wanted)
+    if offset is not None:
+        sign, hours, minutes = offset.group(1), int(offset.group(2)), offset.group(3) or "00"
+        if minutes != "00":
+            return None, (
+                "I can only keep whole hours from UTC. For a place like India (+5:30) "
+                "send its city: /timezone Kolkata."
+            )
+        if hours > (14 if sign == "+" else 12):
+            return None, "Hours from UTC go from -12 to +14. " + TIMEZONE_HOW_TEXT
+        return ("UTC" if hours == 0 else f"Etc/GMT{'-' if sign == '+' else '+'}{hours}"), ""
+    by_name, by_city = _zone_names()
+    zone = by_name.get(argument.strip().lower().replace(" ", "_")) or by_city.get(wanted)
+    if zone is not None:
+        return zone, ""
+    near = get_close_matches(wanted, by_city, n=3, cutoff=0.75)
+    if near:
+        lines = "\n".join(f"  • /timezone {by_city[city]}" for city in near)
+        return None, f"I do not know the time zone '{argument.strip()}'. Did you mean one of these?\n{lines}"
+    return None, f"I do not know the time zone '{argument.strip()}'. {TIMEZONE_HOW_TEXT}"
+
+
+def timezone_reply(argument: str, current: str, own: bool, now_utc: datetime) -> tuple[str | None, str]:
+    """The answer to /timezone. current: the zone in use for this chat;
+    own: True if the chat set it itself. Returns the zone to save (None to
+    save nothing) and the text."""
+    def clock(tz_name: str) -> str:
+        local = now_utc.astimezone(ZoneInfo(tz_name))
+        return f"It is {local:%H:%M} there now ({format_date(local.date())})."
+
+    if not argument.strip():
+        start = f"Your time zone is {zone_label(current)}." if own else (
+            f"You have not set a time zone, so I use {zone_label(current)}."
+        )
+        return None, f"{start} {clock(current)}\nTo change it: {TIMEZONE_HOW_TEXT[0].lower()}{TIMEZONE_HOW_TEXT[1:]}"
+    if len(argument) > 60:
+        return None, f"That is too long for a time zone. {TIMEZONE_HOW_TEXT}"
+    zone, why_not = find_zone(argument)
+    if zone is None:
+        return None, why_not
+    lines = [
+        f"Your time zone is now {zone_label(zone)}. {clock(zone)}",
+        "Reminders you already set keep their moment. /pending shows them in the new time.",
+    ]
+    if zone.startswith("Etc/"):
+        lines.append("A fixed number of hours has no daylight saving time. If your clocks change, send a city.")
+    return zone, "\n".join(lines)
 
 
 def split_command(text: str) -> tuple[str, str]:
@@ -81,7 +187,7 @@ def command_reply(text: str) -> str:
         return START_TEXT
     if command == "/about":
         return ABOUT_TEXT
-    if command in ("/pending", "/cancel"):
+    if command in ("/pending", "/cancel", "/timezone"):
         return ONLINE_ONLY_TEXT
     return UNKNOWN_COMMAND_TEXT
 
@@ -99,7 +205,7 @@ def pending_reply(waiting: list[tuple[datetime, str]], tz_name: str, argument: s
     if not 1 <= page <= pages:
         return f"There is no page {argument}. Your list has {pages} page{'s' if pages > 1 else ''}: send /pending."
     tz = ZoneInfo(tz_name)
-    lines = [f"Your reminders ({len(waiting)}), times in {tz_name}:"]
+    lines = [f"Your reminders ({len(waiting)}), times in {zone_label(tz_name)}:"]
     shown_time = None
     first = (page - 1) * PENDING_PAGE
     for number, (fire_at, text) in enumerate(waiting[first:first + PENDING_PAGE], start=first + 1):
@@ -137,7 +243,7 @@ def cancelled_reply(fire_at_utc: datetime, text: str, tz_name: str) -> str:
     a ready line to set it again."""
     local = fire_at_utc.astimezone(ZoneInfo(tz_name))
     return (
-        f"Cancelled: '{text}' on {format_date(local.date())} at {local:%H:%M} ({tz_name}).\n"
+        f"Cancelled: '{text}' on {format_date(local.date())} at {local:%H:%M} ({zone_label(tz_name)}).\n"
         "To set it again, send this:\n"
         f"  • {text} {local.date().isoformat()} at {local:%H%M}"
     )
@@ -653,8 +759,8 @@ def _confirm(description, day, hour, minute, tz_name, status) -> str:
     label = f"'{description}'" if description else "Reminder"
     when = f"{label} on {format_date(day)} at {hour:02d}:{minute:02d}"
     if status == Status.WARN:
-        return f"⚠️ {when}. No timezone given, so I used {tz_name}. Add 'LT' or a timezone if that's wrong."
-    return f"✅ {when} ({tz_name})"
+        return f"⚠️ {when}. No timezone given, so I used {zone_label(tz_name)}. Add 'LT' or a timezone if that's wrong."
+    return f"✅ {when} ({zone_label(tz_name)})"
 
 
 async def command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

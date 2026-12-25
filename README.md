@@ -68,6 +68,12 @@ You can try it on Telegram: **@ChronoSopiBot**
   (`/pending 2` for the next page). `/cancel 2` removes number 2 and says
   which one it removed, with a ready line to set it again. Each chat sees
   only its own reminders.
+- `/timezone` sets your own time zone: a city (`/timezone Oslo`), a zone
+  name (`/timezone Europe/Oslo`) or the hours from UTC (`/timezone +8`).
+  Every answer and `/pending` then use your time, and `LT` means your
+  zone. Reminders you already set keep their moment. A misspelled city gets
+  "did you mean" lines to send back. Until you set one, the bot uses its
+  default zone and says which.
 - The same reminder sent twice is kept twice. Before, two reminders with the
   same text and time were saved as one.
 - `/help` shows the same examples as `/start`. Any other command gets a
@@ -129,7 +135,7 @@ could still be 9 in the evening, but `0900` is always 24-hour time.
 | `bot/bot.py` | The Telegram bot for running on your own computer (long polling). |
 | `api/index.py` | The same bot as a small Flask function for Vercel (webhook). |
 | `reminders.py` | Saves reminders in Upstash Redis and sends them when they are due. |
-| `tests/` | 1278 tests with pytest. `tests/examples.txt` holds the example sentences, one per line, so I can add my own. |
+| `tests/` | 1324 tests with pytest. `tests/examples.txt` holds the example sentences, one per line, so I can add my own. |
 
 Made with Python 3.12, [python-telegram-bot](https://github.com/python-telegram-bot/python-telegram-bot) 21.6, Flask, httpx and tzdata.
 
