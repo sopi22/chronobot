@@ -37,7 +37,8 @@ I counted the calls in the code:
 | What happens | Vercel calls | Redis commands | Telegram messages |
 |---|---|---|---|
 | The minute check, nothing due | 1 | 1 (`ZRANGEBYSCORE`) | 0 |
-| A message that sets a reminder | 1 | 3 (`GET` the chat's time zone, `ZADD` into the shared list and into the chat's own list) | 1 (the answer) |
+| A message that sets a reminder | 1 | 4 (`GET` the chat's time zone, `ZRANGEBYSCORE` to see what else is at that time, `ZADD` into the shared list and into the chat's own list) | 1 (the answer) |
+| A message with several reminders | 1 | 1, then 1 for each different time and 2 for each reminder | 1 |
 | A message that asks or refuses | 1 | 1 (`GET` the chat's time zone) | 1 |
 | A reminder going off | 0 (it rides on the minute check) | 2 (`ZREM` from both lists) | 1 |
 | A repeating reminder going off | 0 | 4 (`ZADD` its next time into both lists, then `ZREM` this one from both) | 1 |
@@ -50,7 +51,8 @@ I counted the calls in the code:
 
 - The minute check alone: 60 x 24 x 30 = **43,200** Vercel calls and 43,200
   Redis commands a month, even with no users.
-- One reminder: 4 Redis commands (two to save it, two to take it out). It
+- One reminder: 5 Redis commands (one to look for others at its time, two
+  to save it, two to take it out). It
   was 2 before `/pending` and `/cancel`: each chat now has its own list
   beside the shared one, so the bot can show a chat its reminders without
   reading everybody's.
@@ -66,13 +68,13 @@ I counted the calls in the code:
 Say an active user sends 4 messages a day and sets 2 reminders a day. That is
 about 120 messages and 60 reminders a month.
 
-- Upstash: 60 reminders x 4 commands, and 120 messages x 1 command to read
-  the chat's time zone: (500,000 - 43,200) / 360 = about **1,270 users**.
+- Upstash: 60 reminders x 5 commands, and 120 messages x 1 command to read
+  the chat's time zone: (500,000 - 43,200) / 420 = about **1,090 users**.
   (3,800 before `/pending`, `/cancel` and `/timezone`.)
 - Vercel calls: (1,000,000 - 43,200) / 120 = about 8,000 users.
 - Telegram: no problem at this size.
 
-So the free setup carries roughly **1,000 to 1,300 active users**, and
+So the free setup carries roughly **900 to 1,100 active users**, and
 Upstash's commands run out first. Light users cost much less. Vercel's Active
 CPU could be the real first limit, but I need the dashboard numbers to know.
 

@@ -40,13 +40,14 @@ from bot.bot import (
     REMINDER_PREFIX,
     SETTINGS_NOT_READ_TEXT,
     TEXT_ONLY_TEXT,
+    also_at_that_time,
     button_data,
     button_outcome,
     cancel_choice,
     cancelled_reply,
     command_reply,
     pending_reply,
-    plan_reminder,
+    plan_message,
     read_button,
     split_command,
     timezone_reply,
@@ -193,6 +194,31 @@ async def _keep_for_next_check(reminder: reminders.Reminder, why: str) -> None:
         logger.exception("Could not put back the reminder for chat_id=%s", reminder.chat_id)
 
 
+def _not_saved(saved: list[str], missing: list[str]) -> str:
+    """What to say when storage failed. For a message with several
+    reminders it names the ones that were saved, so only the others are
+    sent again and none comes twice."""
+    if not saved:
+        return NOT_SAVED_TEXT
+    done = ", ".join(f"'{text[:40]}'" for text in saved)
+    left = ", ".join(f"'{text[:40]}'" for text in missing)
+    return f"I could not save all of them just now. Saved: {done}. Not saved: {left}. Please send only those again in a minute."
+
+
+async def _already_there(chat_id: int, plans: list) -> str:
+    """A note if the chat already has reminders at the time of the new
+    ones. One storage call for each different time. If it cannot be read,
+    there is just no note: the reminders are still saved."""
+    try:
+        texts: list[str] = []
+        for when in dict.fromkeys(plan.fire_at_utc for plan in plans):
+            texts.extend(await reminders.texts_at(chat_id, when))
+        return also_at_that_time(texts)
+    except (httpx.HTTPError, RuntimeError):
+        logger.exception("Could not look for reminders at the same time for chat_id=%s", chat_id)
+        return ""
+
+
 def _repeat_fields(plan) -> dict:
     """The extra fields a repeating reminder is stored with."""
     if plan.repeat is None:
@@ -337,24 +363,29 @@ async def _handle(update: Update, bot: Bot) -> None:
         await bot.send_message(chat_id, await _pending_or_cancel(chat_id, text, tz_name))
         return
 
-    plan = plan_reminder(text, tz_name, datetime.now(timezone.utc))
-    reply = plan.reply
-    if plan.fire_at_utc is not None:
+    plans, reply = plan_message(text, tz_name, datetime.now(timezone.utc))
+    if plans:
+        note = await _already_there(chat_id, plans)
+        saved = []
         try:
-            await reminders.store_reminder(
-                reminders.Reminder(
-                    chat_id=chat_id,
-                    description=plan.description,
-                    fire_at_utc=plan.fire_at_utc,
-                    message_id=message.message_id,
-                    **_repeat_fields(plan),
+            for plan in plans:
+                await reminders.store_reminder(
+                    reminders.Reminder(
+                        chat_id=chat_id,
+                        description=plan.description,
+                        fire_at_utc=plan.fire_at_utc,
+                        message_id=message.message_id,
+                        **_repeat_fields(plan),
+                    )
                 )
-            )
+                saved.append(plan.description)
         except (httpx.HTTPError, RuntimeError):
             # Storage is down or not set up. Say so: silence would leave the
             # user waiting for a reminder that was never saved.
             logger.exception("Could not save the reminder for chat_id=%s", chat_id)
-            await bot.send_message(chat_id, NOT_SAVED_TEXT)
+            await bot.send_message(chat_id, _not_saved(saved, [plan.description for plan in plans[len(saved):]]))
             return
+        if note:
+            reply += "\n" + note
         reply += "\n\nI'll message you here the moment it's time."
     await bot.send_message(chat_id, reply)
