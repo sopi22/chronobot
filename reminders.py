@@ -50,6 +50,9 @@ _HTTP_LIMITS = httpx.Limits(max_connections=20)
 _MAX_PER_CHECK = 200
 
 
+_ZONE_KEY = "chronobot:tz:{}"   # the time zone a chat chose with /timezone
+
+
 class RedisNotConfigured(RuntimeError):
     pass
 
@@ -130,6 +133,20 @@ async def store_reminder(reminder: Reminder) -> None:
             await _redis_command(client, url, token, "ZADD", _USER_KEY.format(reminder.chat_id), score, member)
         except (httpx.HTTPError, RuntimeError):
             logger.exception("Reminder saved, but not shown in /pending for chat_id=%s", reminder.chat_id)
+
+
+async def get_zone(chat_id: int) -> str | None:
+    """The time zone this chat chose, or None if it chose none."""
+    url, token = _rest_config()
+    async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+        zone = await _redis_command(client, url, token, "GET", _ZONE_KEY.format(chat_id))
+    return zone if isinstance(zone, str) and zone else None
+
+
+async def set_zone(chat_id: int, zone: str) -> None:
+    url, token = _rest_config()
+    async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+        await _redis_command(client, url, token, "SET", _ZONE_KEY.format(chat_id), zone)
 
 
 async def list_reminders(chat_id: int, *, now_utc: datetime | None = None) -> list[Reminder]:
