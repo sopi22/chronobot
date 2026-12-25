@@ -446,3 +446,47 @@ class TestSendingManyReminders:
             resp = client.post("/api/check-reminders", headers={"Authorization": "Bearer test-cron-secret"})
         assert resp.status_code == 200
         assert resp.get_json() == {"sent": 1}
+
+
+class TestWhenSomethingIsDown:
+    @pytest.mark.parametrize("fault", ["network", "redis_error", "not_configured"])
+    def test_storage_down_the_user_is_told_it_was_not_saved(self, client, fault):
+        import httpx
+
+        import reminders
+        from api.index import NOT_SAVED_TEXT
+
+        error = {
+            "network": httpx.ConnectTimeout("slow"),
+            "redis_error": RuntimeError("Redis error: READONLY"),
+            "not_configured": reminders.RedisNotConfigured("no credentials"),
+        }[fault]
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock, side_effect=error),
+        ):
+            resp = _post(client, "call mom tomorrow at 5pm")
+        # 200, so Telegram does not send the same message again and again
+        assert resp.status_code == 200
+        send.assert_awaited_once_with(999, NOT_SAVED_TEXT)
+
+    def test_answer_cannot_be_sent_after_saving_telegram_is_not_asked_to_resend(self, client):
+        # The reminder is saved, then the confirmation times out. A 500 here
+        # makes Telegram send the message again: "in 10 minutes" would then be
+        # saved a second time, counted from the resend.
+        from telegram.error import TimedOut
+
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock, side_effect=TimedOut()),
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store,
+        ):
+            resp = _post(client, "call mom tomorrow at 5pm")
+        assert resp.status_code == 200
+        store.assert_awaited_once()
+
+    def test_answer_to_a_command_cannot_be_sent_is_not_an_error_either(self, client):
+        from telegram.error import NetworkError
+
+        with patch("api.index.Bot.send_message", new_callable=AsyncMock, side_effect=NetworkError("down")):
+            resp = _post(client, "/start")
+        assert resp.status_code == 200

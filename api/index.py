@@ -44,6 +44,8 @@ _BATCH_PAUSE_SECONDS = 1.0
 # for ever.
 _KEEP_TRYING_FOR = timedelta(hours=1)
 
+NOT_SAVED_TEXT = "I could not save this reminder just now. Please send it again in a minute."
+
 app = Flask(__name__)
 
 
@@ -84,7 +86,14 @@ def _webhook():
 
     bot = Bot(os.environ["TELEGRAM_BOT_TOKEN"])
     update = Update.de_json(request.get_json(force=True), bot)
-    asyncio.run(_handle(update, bot))
+    try:
+        asyncio.run(_handle(update, bot))
+    except TelegramError:
+        # The answer could not be sent. Still tell Telegram the message was
+        # taken (200): on an error it sends the same message again, and a
+        # reminder already saved for "in 10 minutes" would be saved a second
+        # time, ten minutes after the resend.
+        logger.exception("Could not answer update_id=%s", update.update_id if update else None)
     return "", 200
 
 
@@ -182,8 +191,15 @@ async def _handle(update: Update, bot: Bot) -> None:
     plan = plan_reminder(text, default_tz, datetime.now(timezone.utc))
     reply = plan.reply
     if plan.fire_at_utc is not None:
-        await reminders.store_reminder(
-            reminders.Reminder(chat_id=chat_id, description=plan.description, fire_at_utc=plan.fire_at_utc)
-        )
+        try:
+            await reminders.store_reminder(
+                reminders.Reminder(chat_id=chat_id, description=plan.description, fire_at_utc=plan.fire_at_utc)
+            )
+        except (httpx.HTTPError, RuntimeError):
+            # Storage is down or not set up. Say so: silence would leave the
+            # user waiting for a reminder that was never saved.
+            logger.exception("Could not save the reminder for chat_id=%s", chat_id)
+            await bot.send_message(chat_id, NOT_SAVED_TEXT)
+            return
         reply += "\n\nI'll message you here the moment it's time."
     await bot.send_message(chat_id, reply)
