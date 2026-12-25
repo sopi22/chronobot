@@ -346,6 +346,103 @@ class TestFromNow:
         assert _local(plan_reminder("call in 10080 minutes", TZ, NOW)) == "2026-12-21 10:00"
 
 
+class TestPendingAndCancel:
+    @staticmethod
+    def _waiting(count):
+        # one reminder every 30 minutes from Fri 19 Dec 2026, 21:00 Manila
+        from datetime import timedelta
+        first = datetime(2026, 12, 19, 21, 0, tzinfo=ZoneInfo(TZ))
+        return [(first + timedelta(minutes=30 * n), f"task {n + 1}") for n in range(count)]
+
+    def test_list_groups_reminders_at_the_same_time(self):
+        from bot.bot import pending_reply
+
+        when = datetime(2026, 12, 19, 21, 27, tzinfo=ZoneInfo(TZ))
+        later = datetime(2027, 6, 3, 13, 0, tzinfo=ZoneInfo(TZ))
+        reply = pending_reply([(when, "call dad"), (when, "finish project"), (later, "call mom")], TZ)
+        assert reply.splitlines() == [
+            "Your reminders (3), times in Asia/Manila:",
+            "Sat 19 Dec 2026, 21:27",
+            "  1. call dad",
+            "  2. finish project",
+            "Thu 3 Jun 2027, 13:00",
+            "  3. call mom",
+            "",
+            "/cancel 1 removes number 1.",
+        ]
+
+    def test_no_reminders(self):
+        from bot.bot import NO_REMINDERS_TEXT, cancel_choice, pending_reply
+
+        assert pending_reply([], TZ) == NO_REMINDERS_TEXT
+        assert cancel_choice(0, "1") == (None, NO_REMINDERS_TEXT)
+
+    def test_ten_on_a_page_and_the_numbers_run_on(self):
+        from bot.bot import pending_reply
+
+        waiting = self._waiting(23)
+        first = pending_reply(waiting, TZ)
+        assert "  10. task 10" in first and "task 11" not in first
+        assert first.splitlines()[-1] == "Page 1 of 3. Send /pending 2 for the next page."
+        last = pending_reply(waiting, TZ, "3")
+        assert "  21. task 21" in last and "  23. task 23" in last and "task 20" not in last
+        assert last.splitlines()[-2:] == ["/cancel 21 removes number 21.", "Page 3 of 3."]
+
+    @pytest.mark.parametrize("argument", ["4", "0", "two", "-1", "99999999999999999999"])
+    def test_a_page_that_does_not_exist_gets_a_plain_answer(self, argument):
+        from bot.bot import pending_reply
+
+        reply = pending_reply(self._waiting(23), TZ, argument)
+        assert reply.startswith(("There is no page", "Send /pending"))
+
+    def test_a_full_page_of_the_longest_texts_fits_in_one_telegram_message(self):
+        from bot.bot import pending_reply
+
+        waiting = [(when, "x" * 500) for when, _ in self._waiting(10)]
+        reply = pending_reply(waiting, TZ)
+        assert len(reply) < 4096
+        assert "x" * 100 + "..." in reply and "x" * 101 not in reply
+
+    @pytest.mark.parametrize("argument", ["", "two", "2.5", "-1", "1 2", "#2"])
+    def test_cancel_without_a_plain_number_says_how(self, argument):
+        from bot.bot import CANCEL_USAGE_TEXT, cancel_choice
+
+        assert cancel_choice(3, argument) == (None, CANCEL_USAGE_TEXT)
+
+    @pytest.mark.parametrize("argument", ["0", "4", "99999999999999999999"])
+    def test_cancel_a_number_that_is_not_in_the_list(self, argument):
+        from bot.bot import cancel_choice
+
+        index, reply = cancel_choice(3, argument)
+        assert index is None
+        assert reply == f"There is no reminder {argument}. You have 3 reminders: send /pending to see the numbers."
+
+    def test_cancel_counts_from_one(self):
+        from bot.bot import cancel_choice
+
+        assert cancel_choice(3, "1") == (0, "")
+        assert cancel_choice(3, "3") == (2, "")
+
+    def test_the_answer_names_what_was_cancelled_and_its_line_sets_it_again(self):
+        from bot.bot import cancelled_reply
+
+        when = datetime(2026, 12, 19, 21, 27, tzinfo=ZoneInfo(TZ))
+        reply = cancelled_reply(when, "call mom at 5pm and dad", TZ)
+        assert reply.splitlines()[0] == "Cancelled: 'call mom at 5pm and dad' on Sat 19 Dec 2026 at 21:27 (Asia/Manila)."
+        line = reply.splitlines()[-1].strip()[2:]
+        again = plan_reminder(line, TZ, NOW)
+        assert (again.kind, _local(again), again.description) == ("set", "2026-12-19 21:27", "call mom at 5pm and dad")
+
+    def test_commands_are_read_with_a_bot_name_and_in_capitals(self):
+        from bot.bot import ONLINE_ONLY_TEXT, command_reply, split_command
+
+        assert split_command("/Cancel@ChronoSopiBot  2") == ("/cancel", "2")
+        assert split_command("/pending") == ("/pending", "")
+        # the local bot keeps no reminders, and says so
+        assert command_reply("/pending") == ONLINE_ONLY_TEXT
+        assert command_reply("/cancel 2") == ONLINE_ONLY_TEXT
+
+
 class TestEveryMessageGetsAnAnswer:
     """The local bot (long-polling) answers as the online one does."""
 

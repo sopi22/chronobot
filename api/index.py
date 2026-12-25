@@ -29,7 +29,18 @@ from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
 from telegram.request import HTTPXRequest
 
 import reminders
-from bot.bot import EDITED_TEXT, TEXT_ONLY_TEXT, command_reply, plan_reminder
+from bot.bot import (
+    EDITED_TEXT,
+    JUST_WENT_OFF_TEXT,
+    LIST_NOT_READ_TEXT,
+    TEXT_ONLY_TEXT,
+    cancel_choice,
+    cancelled_reply,
+    command_reply,
+    pending_reply,
+    plan_reminder,
+    split_command,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -168,6 +179,28 @@ async def _keep_for_next_check(reminder: reminders.Reminder, why: str) -> None:
         logger.exception("Could not put back the reminder for chat_id=%s", reminder.chat_id)
 
 
+async def _pending_or_cancel(chat_id: int, text: str, tz_name: str) -> str:
+    """The answer to /pending or /cancel. Both read the chat's own list.
+    The number in /cancel is the place in that list right now. If a
+    reminder went off since /pending was sent, the numbers have moved, so
+    the answer always names what was cancelled and how to set it again."""
+    command, argument = split_command(text)
+    try:
+        waiting = await reminders.list_reminders(chat_id)
+        if command == "/pending":
+            return pending_reply([(r.fire_at_utc, r.description) for r in waiting], tz_name, argument)
+        index, answer = cancel_choice(len(waiting), argument)
+        if index is None:
+            return answer
+        chosen = waiting[index]
+        if await reminders.cancel_reminder(chosen):
+            return cancelled_reply(chosen.fire_at_utc, chosen.description, tz_name)
+        return JUST_WENT_OFF_TEXT
+    except (httpx.HTTPError, RuntimeError):
+        logger.exception("Could not read or change the reminders of chat_id=%s", chat_id)
+        return LIST_NOT_READ_TEXT
+
+
 async def _handle(update: Update, bot: Bot) -> None:
     message = update.message
     if message is None:
@@ -188,7 +221,10 @@ async def _handle(update: Update, bot: Bot) -> None:
             await bot.send_message(chat_id, TEXT_ONLY_TEXT)
         return
     if text.startswith("/"):
-        await bot.send_message(chat_id, command_reply(text))
+        if split_command(text)[0] in ("/pending", "/cancel"):
+            await bot.send_message(chat_id, await _pending_or_cancel(chat_id, text, default_tz))
+        else:
+            await bot.send_message(chat_id, command_reply(text))
         return
 
     plan = plan_reminder(text, default_tz, datetime.now(timezone.utc))
@@ -196,7 +232,12 @@ async def _handle(update: Update, bot: Bot) -> None:
     if plan.fire_at_utc is not None:
         try:
             await reminders.store_reminder(
-                reminders.Reminder(chat_id=chat_id, description=plan.description, fire_at_utc=plan.fire_at_utc)
+                reminders.Reminder(
+                    chat_id=chat_id,
+                    description=plan.description,
+                    fire_at_utc=plan.fire_at_utc,
+                    message_id=message.message_id,
+                )
             )
         except (httpx.HTTPError, RuntimeError):
             # Storage is down or not set up. Say so: silence would leave the
