@@ -23,7 +23,7 @@ from telegram.ext import Application, ContextTypes, MessageHandler, filters
 
 from chrono_engine.canonical import ParsedTime, Status, TzPolicy
 from chrono_engine.dates import UNIT_WORDS, find_date, format_date, looks_like_month, unread_date_part
-from chrono_engine.dst import OccurrenceStatus, resolve_weekly_occurrence
+from chrono_engine.dst import OccurrenceStatus, next_repeat_utc, repeat_label, resolve_weekly_occurrence
 from chrono_engine.parser import parse_time
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -46,6 +46,7 @@ START_TEXT = (
     "Or say how long from now: 'call mom in 20 minutes', 'in 2 hours check the oven'.\n\n"
     "If your time is ambiguous (like '5' or '154' with no am/pm), I'll ask -- "
     "I never guess.\n\n"
+    "Repeat with 'every day', 'every Monday' or 'every 15th': 'take medicine every day at 8pm'.\n\n"
     "/pending shows your reminders, /cancel 2 removes number 2, "
     "/timezone sets your time zone. /about for details."
 )
@@ -243,9 +244,10 @@ def command_reply(text: str) -> str:
     return UNKNOWN_COMMAND_TEXT
 
 
-def pending_reply(waiting: list[tuple[datetime, str]], tz_name: str, argument: str = "") -> str:
+def pending_reply(waiting: list[tuple], tz_name: str, argument: str = "") -> str:
     """The answer to /pending. waiting: (time, text) of each reminder,
-    earliest first. Reminders at the same minute share one time line. The
+    earliest first, or (time, text, repeat rule) for one that repeats: its
+    line then ends with "(every day)" and the time is its next one. Reminders at the same minute share one time line. The
     numbers run through all pages, so /cancel takes the number as shown."""
     if not waiting:
         return NO_REMINDERS_TEXT
@@ -259,7 +261,7 @@ def pending_reply(waiting: list[tuple[datetime, str]], tz_name: str, argument: s
     lines = [f"Your reminders ({len(waiting)}), times in {zone_label(tz_name)}:"]
     shown_time = None
     first = (page - 1) * PENDING_PAGE
-    for number, (fire_at, text) in enumerate(waiting[first:first + PENDING_PAGE], start=first + 1):
+    for number, (fire_at, text, *rule) in enumerate(waiting[first:first + PENDING_PAGE], start=first + 1):
         local = fire_at.astimezone(tz)
         when = f"{format_date(local.date())}, {local:%H:%M}"
         if when != shown_time:
@@ -267,6 +269,8 @@ def pending_reply(waiting: list[tuple[datetime, str]], tz_name: str, argument: s
             shown_time = when
         if len(text) > _LIST_TEXT_LENGTH:
             text = text[:_LIST_TEXT_LENGTH].rstrip() + "..."
+        if rule and rule[0]:
+            text += f" ({repeat_label(rule[0])})"
         lines.append(f"  {number}. {text}")
     lines.append("")
     lines.append(f"/cancel {first + 1} removes number {first + 1}.")
@@ -289,9 +293,20 @@ def cancel_choice(count: int, argument: str) -> tuple[int | None, str]:
     return int(argument) - 1, ""
 
 
-def cancelled_reply(fire_at_utc: datetime, text: str, tz_name: str) -> str:
+def cancelled_reply(
+    fire_at_utc: datetime, text: str, tz_name: str, repeat: tuple[str, str, str] | None = None
+) -> str:
     """Says what was cancelled, so a wrong number is seen at once, and gives
-    a ready line to set it again."""
+    a ready line to set it again. repeat: (rule, "HH:MM", zone) of a
+    repeating reminder; cancelling it stops the whole series."""
+    if repeat is not None:
+        rule, clock, zone = repeat
+        marker = "" if zone == tz_name else (" UTC" if zone == "UTC" else "")
+        return (
+            f"Cancelled: '{text}', {repeat_label(rule)} at {clock} ({zone_label(zone)}). It will not come again.\n"
+            "To set it again, send this:\n"
+            f"  • {text} {repeat_label(rule)} at {clock.replace(':', '')}{marker}"
+        )
     local = fire_at_utc.astimezone(ZoneInfo(tz_name))
     return (
         f"Cancelled: '{text}' on {format_date(local.date())} at {local:%H:%M} ({zone_label(tz_name)}).\n"
@@ -363,6 +378,30 @@ _SPAN = (
 _FROM_NOW_RE = re.compile(rf"\b(?<![.,])(?:(?:in|after)\s+{_SPAN}|{_SPAN}\s+from\s+now)\b", re.IGNORECASE)
 _SPAN_PART_RE = re.compile(rf"(\d+(?:\.\d+)?|\b(?:{_AMOUNT_WORDS}))\s*(h|m)", re.IGNORECASE)
 MAX_FROM_NOW_MINUTES = 7 * 24 * 60
+# Repeating reminders: "every day", "every Monday", "every 15th". "daily"
+# counts only next to the time or at the end ("vitamins daily at 8am"), so
+# "daily standup at 9am" stays one reminder.
+_WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+_WEEKDAY_WORD = r"(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?s?"
+_EVERY_RE = re.compile(
+    r"\b(?:every\s*day|each\s+day|daily(?=\s*(?:at\b|@|\d|$)))"
+    rf"|\bevery\s+(?P<weekday>{_WEEKDAY_WORD})\b"
+    r"|\bevery\s+(?P<day1>\d{1,2})(?:st|nd|rd|th)\b(?:\s+of\s+(?:the|each|every)\s+month\b)?"
+    r"|\bevery\s+month\s+on\s+the\s+(?P<day2>\d{1,2})(?:st|nd|rd|th)?\b"
+    r"|\b(?:on\s+)?the\s+(?P<day3>\d{1,2})(?:st|nd|rd|th)\s+of\s+(?:every|each)\s+month\b",
+    re.IGNORECASE,
+)
+# "every" with a repeat the bot does not do. Said plainly, never read as a
+# single reminder ("every 2 weeks at 9am" must not become one for today).
+_OTHER_EVERY_RE = re.compile(
+    r"\b(?:every|each)\s+(?:(?:other|second|third|\d+|two|three|four|few)(?:\s+[a-z]+)?"
+    r"|weekdays?|weekends?|weeks?|months?|years?|hours?|minutes?|mornings?|afternoons?|evenings?|nights?)\b",
+    re.IGNORECASE,
+)
+REPEAT_HOW_TEXT = (
+    "I can repeat every day, every week on one day ('every Monday') or every month on one day "
+    "('every 15th', up to the 28th)."
+)
 _ON_BEFORE_DATE_RE = re.compile(r"\bon\s*$", re.IGNORECASE)
 _ON_STAYS_BEFORE_RE = re.compile(r"(?:today|tomorrow|tonight|in|after)\b", re.IGNORECASE)
 _TIME_INTRO_WORDS = ("at", "on", "@")
@@ -390,6 +429,9 @@ class Plan:
     fire_at_utc: datetime | None = None
     description: str | None = None
     reasons: tuple[str, ...] = ()
+    # Only for a repeating reminder: (rule, hour, minute, time zone), see
+    # chrono_engine.dst.repeat_label for the rules. fire_at_utc is the first time.
+    repeat: tuple[str, int, int, str] | None = None
 
 
 def _refusal(message: str, reason: str) -> Plan:
@@ -420,6 +462,12 @@ def plan_reminder(text: str, default_tz: str, now_utc: datetime) -> Plan:
 
     tz = ZoneInfo(default_tz)
     now_local = now_utc.astimezone(tz)
+    every = _EVERY_RE.search(stripped)
+    if every is not None:
+        return _plan_repeat(stripped, every, default_tz, now_local)
+    other_every = _OTHER_EVERY_RE.search(stripped)
+    if other_every is not None:
+        return _refusal(f"I do not repeat '{other_every.group(0)}'. {REPEAT_HOW_TEXT}", "repeat")
     from_now = _FROM_NOW_RE.search(stripped)
     if from_now is not None:
         return _plan_from_now(stripped, from_now, default_tz, now_local)
@@ -460,6 +508,74 @@ def plan_reminder(text: str, default_tz: str, now_utc: datetime) -> Plan:
         # The lines to send back keep the whole text, so nothing is lost.
         description = " ".join(rest.split()).strip(_PUNCTUATION)
     return _plan_with_date(stripped, description, match, vague, time_result, default_tz, now_local, others)
+
+
+def _plan_repeat(text: str, every: re.Match, default_tz: str, now_local: datetime) -> Plan:
+    """A repeating reminder ("take medicine every day at 8pm"). It needs
+    one clear clock time. With a date, a second repeat, a second time or
+    "in 20 minutes" in the same message the bot asks for one of them."""
+    phrase = " ".join(every.group(0).split())
+    rest = " ".join((text[:every.start()].rstrip(" ,") + " " + text[every.end():].lstrip(" ,")).split())
+    rest = rest.strip(_PUNCTUATION)
+    if every.group("weekday"):
+        rule = f"w{_WEEKDAYS.index(every.group('weekday')[:3].lower())}"
+    elif every.group("day1") or every.group("day2") or every.group("day3"):
+        day = int(every.group("day1") or every.group("day2") or every.group("day3"))
+        if not 1 <= day <= 28:
+            return _refusal(
+                f"Not every month has a day {day}, so I do not repeat on it. Use a day from 1 to 28, like 'every 28th'.",
+                "repeat",
+            )
+        rule = f"m{day}"
+    else:
+        rule = "d"
+    if (
+        _EVERY_RE.search(rest)
+        or _OTHER_EVERY_RE.search(rest)
+        or _FROM_NOW_RE.search(rest)
+        or _VAGUE_RE.search(rest)
+        or find_date(rest, now_local.date()) is not None
+        or unread_date_part(rest) is not None
+    ):
+        return Plan(
+            f"❓ I read '{phrase}', and there is another date or repeat in that. Send it again with only one of them.",
+            "ask",
+            reasons=("two times",),
+        )
+    description, time_result = _find_time(rest, default_tz, bare_digits_anywhere=True)
+    label = repeat_label(rule)
+    head = f"{description} " if description else ""
+    if time_result is None:
+        return Plan(
+            f"❓ What time {label}? Send this, or change the time:\n  • {head}{label} at 0900",
+            "ask",
+            reasons=("time",),
+        )
+    if time_result.status == Status.REJECT:
+        return _refusal(time_result.message, "bad time")
+    if description and _other_times(description, default_tz, tuple(_clocks(time_result))):
+        return Plan(
+            "❓ I found more than one time in that. A repeating reminder has one time. Send it again with one.",
+            "ask",
+            reasons=("two times",),
+        )
+    clocks = _clocks(time_result)
+    if len(clocks) > 1:
+        shown = " or ".join(f"{hour:02d}:{minute:02d}" for hour, minute, _, _ in clocks)
+        lines = "\n".join(f"  • {head}{label} at {hour:02d}{minute:02d}{marker}" for hour, minute, _, marker in clocks)
+        return Plan(f"❓ '{time_result.raw_input}' could be {shown}. Send one of these:\n{lines}", "ask", reasons=("am/pm",))
+    hour, minute, zone, _ = clocks[0]
+    first = next_repeat_utc(rule, hour, minute, zone, now_local.astimezone(timezone.utc))
+    first_day = first.astimezone(ZoneInfo(zone)).date()
+    name = f"'{description}'" if description else "Reminder"
+    return Plan(
+        f"🔁 {name} {label} at {hour:02d}:{minute:02d} ({zone_label(zone)}). First on {format_date(first_day)}.\n"
+        "/pending shows it, /cancel stops it.",
+        "set",
+        fire_at_utc=first,
+        description=description or text,
+        repeat=(rule, hour, minute, zone),
+    )
 
 
 def _plan_from_now(text: str, span: re.Match, default_tz: str, now_local: datetime) -> Plan:

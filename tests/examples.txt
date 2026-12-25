@@ -10,7 +10,7 @@
 #              time, am/pm, exact time, dst gap, dst overlap, unclear date,
 #              misspelled month, next month, two times
 # REFUSE tags: no such date, past, unreadable date, two dates, too far,
-#              wrong day name, bad time, empty, too long
+#              wrong day name, bad time, empty, too long, repeat
 #
 # "Now" is fixed by the test runner (tests/test_examples.py):
 #   Monday 14 December 2026, 10:00, time zone Asia/Manila.
@@ -844,3 +844,44 @@ dentist in 3 days at 5pm | 2026-12-17 17:00
 call mom in the morning | ASK: exact time
 watch 60 minutes at 8pm | 2026-12-14 20:00
 check in a minor issue at 5pm | 2026-12-14 17:00
+
+# Repeating reminders. The date and time given is the FIRST time it comes
+# ("now" is Monday 14 December 2026, 10:00).
+take medicine every day at 8pm | 2026-12-14 20:00
+take medicine every day at 8am | 2026-12-15 08:00
+everyday 2000 take medicine | 2026-12-14 20:00
+vitamins daily at 8am | 2026-12-15 08:00
+8am vitamins daily | 2026-12-15 08:00
+every Monday 0900 gym | 2026-12-21 09:00
+gym every monday at 11am | 2026-12-14 11:00
+run every tue at 0600 | 2026-12-15 06:00
+every mondays 7am trash | 2026-12-21 07:00
+call home every Sunday at 7pm | 2026-12-20 19:00
+pay rent every 15th at 9am | 2026-12-15 09:00
+pay rent every 1st at 0800 | 2027-01-01 08:00
+pay rent every month on the 1st 0800 | 2027-01-01 08:00
+bills on the 5th of every month at 10am | 2027-01-05 10:00
+bills every 28th of the month at 10am | 2026-12-28 10:00
+# It needs one clear time.
+water plants every day | ASK: time
+every day | ASK: time
+gym every monday at 9 | ASK: am/pm
+medicine every day at 8am and 8pm | ASK: two times
+study every day at 1354pm | REFUSE: bad time
+# One repeat, and not mixed with a date.
+gym every monday and thursday at 6pm | ASK: two times
+every monday at 9am in 3 days | ASK: two times
+gym every monday at 9am tomorrow | ASK: two times
+# Repeats it does not do are refused, never read as one reminder.
+every 31st at 9am | REFUSE: repeat
+every 29th at 9am | REFUSE: repeat
+every 2 weeks at 9am | REFUSE: repeat
+every other day at 9am | REFUSE: repeat
+every weekday at 9am | REFUSE: repeat
+every hour drink water | REFUSE: repeat
+every morning at 7 run | REFUSE: repeat
+# "every" and "daily" as plain words stay one reminder.
+call every client at 5pm | 2026-12-14 17:00
+everyone meets at 5pm | 2026-12-14 17:00
+daily standup at 9am | 2026-12-15 09:00
+read the daily news at 9pm | 2026-12-14 21:00

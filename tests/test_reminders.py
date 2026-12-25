@@ -328,3 +328,86 @@ def test_a_chat_keeps_its_own_time_zone():
     assert _do(redis, reminders.get_zone(1)) == "Europe/Oslo"
     assert _do(redis, reminders.get_zone(2)) is None
     assert redis.values == {"chronobot:tz:1": "Europe/Oslo"}
+
+
+# ---- repeating reminders
+
+def _daily(redis, chat_id=1, text="take medicine", clock="05:00", message_id=11):
+    hour, minute = (int(part) for part in clock.split(":"))
+    _do(redis, reminders.store_reminder(reminders.Reminder(
+        chat_id, text, _at(hour, minute), message_id=message_id, repeat="d", clock=clock, zone="UTC",
+    )))
+
+
+def test_a_repeating_reminder_goes_off_and_is_there_again_for_the_next_day():
+    redis = _MemoryRedis()
+    _daily(redis)
+    due = _do(redis, reminders.pop_due_reminders(now_utc=_at(5, 1)))
+    assert [(r.description, r.fire_at_utc) for r in due] == [("take medicine", _at(5))]
+    tomorrow = datetime(2026, 12, 15, 5, 0, tzinfo=timezone.utc)
+    assert _listed(redis, 1, now=_at(5, 2)) == [("take medicine", tomorrow)]
+    # and the day after, and so on
+    _do(redis, reminders.pop_due_reminders(now_utc=datetime(2026, 12, 15, 5, 1, tzinfo=timezone.utc)))
+    assert _listed(redis, 1, now=datetime(2026, 12, 15, 5, 2, tzinfo=timezone.utc)) == [
+        ("take medicine", datetime(2026, 12, 16, 5, 0, tzinfo=timezone.utc))
+    ]
+
+
+def test_the_next_time_is_saved_before_this_one_is_taken_out():
+    # If the function stops in between, the series must not be lost.
+    redis = _MemoryRedis()
+    _daily(redis)
+    redis.calls.clear()
+    _do(redis, reminders.pop_due_reminders(now_utc=_at(5, 1)))
+    shared = [c[0] for c in redis.calls if c[1] == "chronobot:reminders"]
+    assert shared == ["ZRANGEBYSCORE", "ZADD", "ZREM"]
+
+
+def test_after_days_off_a_daily_reminder_comes_once_not_once_per_missed_day():
+    redis = _MemoryRedis()
+    _daily(redis)
+    three_days_later = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+    assert len(_do(redis, reminders.pop_due_reminders(now_utc=three_days_later))) == 1
+    assert _do(redis, reminders.pop_due_reminders(now_utc=three_days_later)) == []
+    assert _listed(redis, 1, now=three_days_later) == [("take medicine", datetime(2026, 12, 18, 5, 0, tzinfo=timezone.utc))]
+
+
+def test_if_the_next_time_cannot_be_saved_this_one_stays_for_the_next_check():
+    redis = _MemoryRedis()
+    _daily(redis)
+    _save(redis, 1, "one-off", _at(5), 12)
+    redis.fail = lambda args: args[0] == "ZADD"
+    due = _do(redis, reminders.pop_due_reminders(now_utc=_at(5, 1)))
+    assert [r.description for r in due] == ["one-off"]     # the others are not held up
+    redis.fail = None
+    assert [r.description for r in _do(redis, reminders.pop_due_reminders(now_utc=_at(5, 2)))] == ["take medicine"]
+    assert len(_listed(redis, 1, now=_at(5, 3))) == 1
+
+
+def test_cancelling_a_repeating_reminder_stops_the_series():
+    redis = _MemoryRedis()
+    _daily(redis)
+    series = _do(redis, reminders.list_reminders(1, now_utc=NOW))[0]
+    assert (series.repeat, series.clock, series.zone) == ("d", "05:00", "UTC")
+    assert _do(redis, reminders.cancel_reminder(series)) is True
+    assert _do(redis, reminders.pop_due_reminders(now_utc=_at(5, 1))) == []
+    assert redis.sets["chronobot:reminders"] == {}
+
+
+def test_a_rule_that_cannot_be_read_is_sent_once_and_does_not_stop_the_check():
+    redis = _MemoryRedis()
+    _do(redis, reminders.store_reminder(reminders.Reminder(
+        1, "odd", _at(5), message_id=11, repeat="every blue moon", clock="05:00", zone="UTC",
+    )))
+    _do(redis, reminders.store_reminder(reminders.Reminder(
+        1, "odd zone", _at(5), message_id=12, repeat="d", clock="05:00", zone="Mars/Olympus",
+    )))
+    assert sorted(r.description for r in _do(redis, reminders.pop_due_reminders(now_utc=_at(5, 1)))) == ["odd", "odd zone"]
+    assert redis.sets["chronobot:reminders"] == {}
+
+
+def test_a_reminder_that_does_not_repeat_is_stored_as_before():
+    redis = _MemoryRedis()
+    _save(redis, 1, "tea", _at(5), 11)
+    member = list(redis.sets["chronobot:reminders"])[0]
+    assert sorted(json.loads(member)) == ["chat_id", "description", "fire_at_utc", "m"]

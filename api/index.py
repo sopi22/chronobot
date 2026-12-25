@@ -193,6 +193,14 @@ async def _keep_for_next_check(reminder: reminders.Reminder, why: str) -> None:
         logger.exception("Could not put back the reminder for chat_id=%s", reminder.chat_id)
 
 
+def _repeat_fields(plan) -> dict:
+    """The extra fields a repeating reminder is stored with."""
+    if plan.repeat is None:
+        return {}
+    rule, hour, minute, zone = plan.repeat
+    return {"repeat": rule, "clock": f"{hour:02d}:{minute:02d}", "zone": zone}
+
+
 async def _own_zone(chat_id: int) -> str | None:
     """The zone the chat chose with /timezone. A saved name this computer
     does not know (the zone data changed) counts as none, with a log line."""
@@ -228,13 +236,14 @@ async def _pending_or_cancel(chat_id: int, text: str, tz_name: str) -> str:
     try:
         waiting = await reminders.list_reminders(chat_id)
         if command == "/pending":
-            return pending_reply([(r.fire_at_utc, r.description) for r in waiting], tz_name, argument)
+            return pending_reply([(r.fire_at_utc, r.description, r.repeat) for r in waiting], tz_name, argument)
         index, answer = cancel_choice(len(waiting), argument)
         if index is None:
             return answer
         chosen = waiting[index]
         if await reminders.cancel_reminder(chosen):
-            return cancelled_reply(chosen.fire_at_utc, chosen.description, tz_name)
+            repeat = (chosen.repeat, chosen.clock, chosen.zone) if chosen.repeat else None
+            return cancelled_reply(chosen.fire_at_utc, chosen.description, tz_name, repeat)
         return JUST_WENT_OFF_TEXT
     except (httpx.HTTPError, RuntimeError):
         logger.exception("Could not read or change the reminders of chat_id=%s", chat_id)
@@ -338,6 +347,7 @@ async def _handle(update: Update, bot: Bot) -> None:
                     description=plan.description,
                     fire_at_utc=plan.fire_at_utc,
                     message_id=message.message_id,
+                    **_repeat_fields(plan),
                 )
             )
         except (httpx.HTTPError, RuntimeError):

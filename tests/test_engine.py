@@ -435,3 +435,82 @@ class TestRecurringDSTTransitions:
         delta = after.instant_utc - before.instant_utc
         # 14 days minus 1 hour (lost to spring-forward), not exactly 14 days.
         assert delta.total_seconds() == 14 * 86400 - 3600
+
+
+class TestRepeatingReminders:
+    """next_repeat_utc(): the next time of 'every day', 'every Monday', 'every 15th'."""
+
+    @staticmethod
+    def _next(rule, hour, minute, zone, after):
+        from zoneinfo import ZoneInfo
+
+        from chrono_engine.dst import next_repeat_utc
+
+        tz = ZoneInfo(zone)
+        return next_repeat_utc(rule, hour, minute, zone, after.replace(tzinfo=tz)).astimezone(tz).strftime("%Y-%m-%d %H:%M")
+
+    def test_every_day(self):
+        from datetime import datetime
+
+        # Monday 14 Dec 2026, 10:00 in Manila
+        assert self._next("d", 20, 0, "Asia/Manila", datetime(2026, 12, 14, 10, 0)) == "2026-12-14 20:00"
+        assert self._next("d", 9, 0, "Asia/Manila", datetime(2026, 12, 14, 10, 0)) == "2026-12-15 09:00"
+
+    def test_the_time_it_is_now_is_not_next(self):
+        from datetime import datetime
+
+        assert self._next("d", 10, 0, "Asia/Manila", datetime(2026, 12, 14, 10, 0)) == "2026-12-15 10:00"
+
+    def test_every_weekday_name(self):
+        from datetime import datetime
+
+        assert self._next("w0", 9, 0, "Asia/Manila", datetime(2026, 12, 14, 10, 0)) == "2026-12-21 09:00"
+        assert self._next("w0", 11, 0, "Asia/Manila", datetime(2026, 12, 14, 10, 0)) == "2026-12-14 11:00"
+        assert self._next("w6", 9, 0, "Asia/Manila", datetime(2026, 12, 14, 10, 0)) == "2026-12-20 09:00"
+
+    def test_every_day_of_the_month_also_over_a_year_end_and_february(self):
+        from datetime import datetime
+
+        assert self._next("m15", 9, 0, "Asia/Manila", datetime(2026, 12, 14, 10, 0)) == "2026-12-15 09:00"
+        assert self._next("m1", 9, 0, "Asia/Manila", datetime(2026, 12, 14, 10, 0)) == "2027-01-01 09:00"
+        assert self._next("m28", 9, 0, "Asia/Manila", datetime(2027, 1, 28, 9, 0)) == "2027-02-28 09:00"
+
+    def test_the_clock_time_stays_when_the_clocks_change(self):
+        from datetime import datetime
+
+        # New York: clocks forward on 8 March 2026, back on 1 November 2026.
+        assert self._next("d", 9, 0, "America/New_York", datetime(2026, 3, 7, 9, 0)) == "2026-03-08 09:00"
+        assert self._next("d", 9, 0, "America/New_York", datetime(2026, 10, 31, 9, 0)) == "2026-11-01 09:00"
+
+    def test_a_skipped_clock_time_still_gets_one_reminder_that_day(self):
+        from datetime import datetime
+
+        # 02:30 does not exist in New York on 8 March 2026. The reminder comes at 03:30.
+        assert self._next("d", 2, 30, "America/New_York", datetime(2026, 3, 7, 2, 30)) == "2026-03-08 03:30"
+        assert self._next("d", 2, 30, "America/New_York", datetime(2026, 3, 8, 4, 0)) == "2026-03-09 02:30"
+
+    def test_a_repeated_clock_time_gets_one_reminder_not_two(self):
+        from datetime import datetime, timezone
+
+        from chrono_engine.dst import next_repeat_utc
+
+        # 01:30 happens twice in New York on 1 November 2026: the first one counts.
+        first = next_repeat_utc("d", 1, 30, "America/New_York", datetime(2026, 11, 1, 4, 0, tzinfo=timezone.utc))
+        assert first == datetime(2026, 11, 1, 5, 30, tzinfo=timezone.utc)
+        after_it = next_repeat_utc("d", 1, 30, "America/New_York", first)
+        assert after_it == datetime(2026, 11, 2, 6, 30, tzinfo=timezone.utc)
+
+    def test_labels_and_rules_that_are_not_rules(self):
+        from chrono_engine.dst import next_repeat_utc, repeat_label
+
+        assert [repeat_label(r) for r in ("d", "w0", "w6", "m1", "m2", "m3", "m11", "m22", "m28")] == [
+            "every day", "every Monday", "every Sunday", "every 1st", "every 2nd", "every 3rd",
+            "every 11th", "every 22nd", "every 28th",
+        ]
+        from datetime import datetime, timezone
+
+        for bad in ("", "x", "w7", "m0", "m29", "m31", "d1", "wx"):
+            with pytest.raises(ValueError):
+                repeat_label(bad)
+            with pytest.raises(ValueError):
+                next_repeat_utc(bad, 9, 0, "UTC", datetime(2026, 1, 1, tzinfo=timezone.utc))
