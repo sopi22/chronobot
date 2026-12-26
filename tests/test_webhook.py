@@ -563,9 +563,9 @@ class TestPendingAndCancel:
     def test_cancel_with_a_wrong_number_removes_nothing(self, client):
         from bot.bot import CANCEL_USAGE_TEXT
 
-        for text, want in [("/cancel", CANCEL_USAGE_TEXT), ("/cancel all", CANCEL_USAGE_TEXT)]:
+        for text, want in [("/cancel", CANCEL_USAGE_TEXT), ("/cancel all", "I cancel one reminder at a time"), ("/cancel zzz", "No reminder has 'zzz'.")]:
             reply, cancel = self._send(client, text, self._stored("call mom"))
-            assert reply == want
+            assert reply.startswith(want)
             cancel.assert_not_awaited()
         reply, cancel = self._send(client, "/cancel 5", self._stored("call mom"))
         assert reply.startswith("There is no reminder 5. You have 1 reminder:")
@@ -899,3 +899,86 @@ class TestSeveralReminders:
             "I could not save all of them just now. Saved: 'call mom'. Not saved: 'call dad', 'call sis'. "
             "Please send only those again in a minute."
         )
+
+
+class TestFindAndMove:
+    def _send(self, client, text, stored, cancel_result=True, store_error=None):
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.list_reminders", new_callable=AsyncMock, return_value=stored),
+            patch("api.index.reminders.cancel_reminder", new_callable=AsyncMock, return_value=cancel_result) as cancel,
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock, side_effect=store_error) as store,
+        ):
+            resp = _post(client, text)
+        assert resp.status_code == 200
+        send.assert_awaited_once()
+        return send.await_args.args[-1], store, cancel
+
+    def test_cancel_by_a_word(self, client):
+        stored = TestPendingAndCancel._stored("call mom", "pay rent")
+        reply, _, cancel = self._send(client, "/cancel rent", stored)
+        cancel.assert_awaited_once_with(stored[1])
+        assert reply.startswith("Cancelled: 'pay rent'")
+
+    def test_pending_with_a_word(self, client):
+        reply, _, _ = self._send(client, "/pending rent", TestPendingAndCancel._stored("call mom", "pay rent"))
+        assert reply.splitlines()[0] == "Your reminders with 'rent' (1 of 2), times in Asia/Manila:"
+        assert "  2. pay rent" in reply and "call mom" not in reply
+
+    def test_move_saves_the_new_time_first_then_takes_out_the_old_one(self, client):
+        from datetime import timezone
+
+        stored = TestPendingAndCancel._stored("call mom", "pay rent")   # both Thu 3 Jun 2027, 13:00 Manila
+        order = []
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.list_reminders", new_callable=AsyncMock, return_value=stored),
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock, side_effect=lambda r: order.append(("store", r))),
+            patch("api.index.reminders.cancel_reminder", new_callable=AsyncMock, side_effect=lambda r: order.append(("cancel", r)) or True),
+        ):
+            _post(client, "/move 2 to 6pm")
+        assert [step for step, _ in order] == ["store", "cancel"]
+        new, old = order[0][1], order[1][1]
+        assert old is stored[1]
+        assert (new.description, new.message_id, new.chat_id) == ("pay rent", old.message_id, 999)
+        assert new.fire_at_utc == datetime(2027, 6, 3, 10, 0, tzinfo=timezone.utc)   # 18:00 in Manila
+        assert send.await_args.args[-1].splitlines() == [
+            "Moved: 'pay rent' to Thu 3 Jun 2027 at 18:00 (Asia/Manila).",
+            "Before: Thu 3 Jun 2027 at 13:00.",
+        ]
+
+    @pytest.mark.parametrize(
+        "text, part",
+        [
+            ("/move", "Send /move"), ("/move rent to 6pm", "Send /move"), ("/move 2", "Send /move"),
+            ("/move 9 to 6pm", "There is no reminder 9"), ("/move 2 to 6", "/move 2 2027-06-03 at 1800"),
+            ("/move 2 to yesterday", "❌"),
+        ],
+    )
+    def test_a_move_it_cannot_do_changes_nothing(self, client, text, part):
+        reply, store, cancel = self._send(client, text, TestPendingAndCancel._stored("call mom", "pay rent"))
+        assert part in reply
+        store.assert_not_awaited()
+        cancel.assert_not_awaited()
+
+    def test_move_when_the_new_time_cannot_be_saved_leaves_the_old_one(self, client):
+        import httpx
+
+        from bot.bot import LIST_NOT_READ_TEXT
+
+        reply, _, cancel = self._send(
+            client, "/move 1 to 6pm", TestPendingAndCancel._stored("call mom"), store_error=httpx.ConnectTimeout("slow")
+        )
+        cancel.assert_not_awaited()
+        assert reply == LIST_NOT_READ_TEXT
+
+    def test_move_a_reminder_that_just_went_off_sets_it_again(self, client):
+        reply, store, _ = self._send(client, "/move 1 to 6pm", TestPendingAndCancel._stored("call mom"), cancel_result=False)
+        store.assert_awaited_once()
+        assert reply.endswith("(It had just gone off at the old time. It is set again for the new one.)")
+
+    def test_move_with_no_reminders(self, client):
+        from bot.bot import NO_REMINDERS_TEXT
+
+        reply, _, _ = self._send(client, "/move 1 to 6pm", [])
+        assert reply == NO_REMINDERS_TEXT

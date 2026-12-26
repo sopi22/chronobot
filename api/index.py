@@ -37,6 +37,8 @@ from bot.bot import (
     EDITED_TEXT,
     JUST_WENT_OFF_TEXT,
     LIST_NOT_READ_TEXT,
+    MOVE_USAGE_TEXT,
+    NO_REMINDERS_TEXT,
     REMINDER_PREFIX,
     SETTINGS_NOT_READ_TEXT,
     TEXT_ONLY_TEXT,
@@ -46,8 +48,10 @@ from bot.bot import (
     cancel_choice,
     cancelled_reply,
     command_reply,
+    move_request,
     pending_reply,
     plan_message,
+    plan_move,
     read_button,
     split_command,
     timezone_reply,
@@ -227,6 +231,35 @@ def _repeat_fields(plan) -> dict:
     return {"repeat": rule, "clock": f"{hour:02d}:{minute:02d}", "zone": zone}
 
 
+async def _move(waiting: list, shown: list[tuple], argument: str, tz_name: str) -> str:
+    """The answer to /move. The reminder is saved at its new time first and
+    only then taken out at the old one, so a fault in between leaves it
+    there twice, never gone."""
+    number, new_time = move_request(argument)
+    if not number.isdigit():
+        return MOVE_USAGE_TEXT if waiting else NO_REMINDERS_TEXT
+    index, answer = cancel_choice(shown, tz_name, number)
+    if index is None:
+        return answer
+    chosen = waiting[index]
+    repeat = (chosen.repeat, chosen.clock, chosen.zone) if chosen.repeat else None
+    plan = plan_move(
+        index + 1, chosen.fire_at_utc, chosen.description, repeat, new_time, tz_name, datetime.now(timezone.utc)
+    )
+    if plan.kind != "set":
+        return plan.reply
+    await reminders.store_reminder(reminders.Reminder(
+        chat_id=chosen.chat_id,
+        description=chosen.description,
+        fire_at_utc=plan.fire_at_utc,
+        message_id=chosen.message_id,
+        **_repeat_fields(plan),
+    ))
+    if not await reminders.cancel_reminder(chosen):
+        return plan.reply + "\n(It had just gone off at the old time. It is set again for the new one.)"
+    return plan.reply
+
+
 async def _own_zone(chat_id: int) -> str | None:
     """The zone the chat chose with /timezone. A saved name this computer
     does not know (the zone data changed) counts as none, with a log line."""
@@ -263,7 +296,10 @@ async def _pending_or_cancel(chat_id: int, text: str, tz_name: str) -> str:
         waiting = await reminders.list_reminders(chat_id)
         if command == "/pending":
             return pending_reply([(r.fire_at_utc, r.description, r.repeat) for r in waiting], tz_name, argument)
-        index, answer = cancel_choice(len(waiting), argument)
+        shown = [(r.fire_at_utc, r.description, r.repeat) for r in waiting]
+        if command == "/move":
+            return await _move(waiting, shown, argument, tz_name)
+        index, answer = cancel_choice(shown, tz_name, argument)
         if index is None:
             return answer
         chosen = waiting[index]
@@ -342,7 +378,7 @@ async def _handle(update: Update, bot: Bot) -> None:
             await bot.send_message(chat_id, TEXT_ONLY_TEXT)
         return
     command = split_command(text)[0] if text.startswith("/") else ""
-    if command and command not in ("/pending", "/cancel", "/timezone"):
+    if command and command not in ("/pending", "/cancel", "/move", "/timezone"):
         await bot.send_message(chat_id, command_reply(text))
         return
     # Everything from here on shows or reads a clock time, so it needs the

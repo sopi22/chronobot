@@ -48,7 +48,8 @@ START_TEXT = (
     "I never guess.\n\n"
     "Repeat with 'every day', 'every Monday' or 'every 15th': 'take medicine every day at 8pm'.\n\n"
     "Several reminders in one message: put each on its own line.\n\n"
-    "/pending shows your reminders, /cancel 2 removes number 2, "
+    "/pending shows your reminders (/pending dentist finds one), /cancel 2 removes number 2, "
+    "/move 2 to 6pm changes its time, "
     "/timezone sets your time zone. /about for details."
 )
 
@@ -61,11 +62,11 @@ EDITED_TEXT = "I do not read edited messages. Please send it again as a new mess
 PENDING_PAGE = 10        # reminders on one page of /pending
 _LIST_TEXT_LENGTH = 100  # a longer reminder text is cut in the list, so a page fits in one Telegram message
 NO_REMINDERS_TEXT = "You have no reminders waiting. Send one like 'call mom at 5pm'."
-CANCEL_USAGE_TEXT = "Send /cancel and the number from /pending, like /cancel 2."
+CANCEL_USAGE_TEXT = "Send /cancel and the number from /pending (/cancel 2), or a word of the reminder (/cancel dentist)."
 JUST_WENT_OFF_TEXT = "That reminder has just gone off, so there was nothing left to cancel."
 LIST_NOT_READ_TEXT = "I could not read your reminders just now. Please try again in a minute."
 ONLINE_ONLY_TEXT = (
-    "/pending, /cancel and /timezone work in the online bot only. A local copy keeps no "
+    "/pending, /cancel, /move and /timezone work in the online bot only. A local copy keeps no "
     "reminders and uses the time zone in DEFAULT_TIMEZONE."
 )
 SETTINGS_NOT_READ_TEXT = "I could not read your time zone just now. Please send it again in a minute."
@@ -240,29 +241,18 @@ def command_reply(text: str) -> str:
         return START_TEXT
     if command == "/about":
         return ABOUT_TEXT
-    if command in ("/pending", "/cancel", "/timezone"):
+    if command in ("/pending", "/cancel", "/move", "/timezone"):
         return ONLINE_ONLY_TEXT
     return UNKNOWN_COMMAND_TEXT
 
 
-def pending_reply(waiting: list[tuple], tz_name: str, argument: str = "") -> str:
-    """The answer to /pending. waiting: (time, text) of each reminder,
-    earliest first, or (time, text, repeat rule) for one that repeats: its
-    line then ends with "(every day)" and the time is its next one. Reminders at the same minute share one time line. The
-    numbers run through all pages, so /cancel takes the number as shown."""
-    if not waiting:
-        return NO_REMINDERS_TEXT
-    pages = (len(waiting) + PENDING_PAGE - 1) // PENDING_PAGE
-    if argument and not argument.isdigit():
-        return "Send /pending, or /pending 2 for the second page."
-    page = int(argument) if argument else 1
-    if not 1 <= page <= pages:
-        return f"There is no page {argument}. Your list has {pages} page{'s' if pages > 1 else ''}: send /pending."
+def _list_lines(numbered: list[tuple], tz_name: str) -> list[str]:
+    """The lines of a list of reminders. numbered: (number, time, text,
+    repeat rule or None). Reminders at the same minute share one time line."""
     tz = ZoneInfo(tz_name)
-    lines = [f"Your reminders ({len(waiting)}), times in {zone_label(tz_name)}:"]
+    lines: list[str] = []
     shown_time = None
-    first = (page - 1) * PENDING_PAGE
-    for number, (fire_at, text, *rule) in enumerate(waiting[first:first + PENDING_PAGE], start=first + 1):
+    for number, fire_at, text, rule in numbered:
         local = fire_at.astimezone(tz)
         when = f"{format_date(local.date())}, {local:%H:%M}"
         if when != shown_time:
@@ -270,28 +260,198 @@ def pending_reply(waiting: list[tuple], tz_name: str, argument: str = "") -> str
             shown_time = when
         if len(text) > _LIST_TEXT_LENGTH:
             text = text[:_LIST_TEXT_LENGTH].rstrip() + "..."
-        if rule and rule[0]:
-            text += f" ({repeat_label(rule[0])})"
+        if rule:
+            text += f" ({repeat_label(rule)})"
         lines.append(f"  {number}. {text}")
+    return lines
+
+
+def _numbered(waiting: list[tuple]) -> list[tuple]:
+    """(number, time, text, repeat rule or None) for each (time, text) or
+    (time, text, rule). The number is the place in the whole list, which is
+    what /cancel and /move take."""
+    return [(n, fire_at, text, (rule[0] if rule else None)) for n, (fire_at, text, *rule) in enumerate(waiting, start=1)]
+
+
+def find_reminders(waiting: list[tuple], tz_name: str, query: str) -> list[tuple]:
+    """The reminders that have every word of the query, as _numbered()
+    rows. A word matches the START of a word of the text, or of the date
+    and time as shown: "oct" and "october", "tue", "2027", "20", "13:00".
+    Only the start, so "all" does not match "call"."""
+    tz = ZoneInfo(tz_name)
+    wanted = [w for w in re.split(r"[^\w:]+", query.lower()) if w]
+    found = []
+    for row in _numbered(waiting):
+        local = row[1].astimezone(tz)
+        shown = f"{row[2]} {local:%A %B %Y %H:%M} {local.day} {local.date().isoformat()}".lower()
+        words = [w for w in re.split(r"[^\w:]+", shown) if w]
+        if wanted and all(any(word.startswith(w) for word in words) for w in wanted):
+            found.append(row)
+    return found
+
+
+def pending_reply(waiting: list[tuple], tz_name: str, argument: str = "") -> str:
+    """The answer to /pending. waiting: (time, text) of each reminder,
+    earliest first, or (time, text, repeat rule) for one that repeats: its
+    line then ends with "(every day)" and the time is its next one.
+    "/pending 2" is the second page; "/pending october" or "/pending call
+    mom" shows only the reminders with those words. The numbers are always
+    the place in the whole list, so /cancel and /move take them as shown."""
+    if not waiting:
+        return NO_REMINDERS_TEXT
+    argument = argument.strip()
+    if argument and not argument.isdigit():
+        found = find_reminders(waiting, tz_name, argument)
+        if not found:
+            return f"No reminder has '{argument[:60]}'. Send /pending to see all {len(waiting)}."
+        lines = [f"Your reminders with '{argument[:60]}' ({len(found)} of {len(waiting)}), times in {zone_label(tz_name)}:"]
+        lines += _list_lines(found[:PENDING_PAGE], tz_name)
+        if len(found) > PENDING_PAGE:
+            lines.append(f"...and {len(found) - PENDING_PAGE} more. Add a word to see fewer.")
+        number = found[0][0]
+        return "\n".join(lines + ["", f"/cancel {number} removes number {number}. /move {number} to 6pm changes its time."])
+    pages = (len(waiting) + PENDING_PAGE - 1) // PENDING_PAGE
+    page = int(argument) if argument else 1
+    if not 1 <= page <= pages:
+        return f"There is no page {argument}. Your list has {pages} page{'s' if pages > 1 else ''}: send /pending."
+    first = (page - 1) * PENDING_PAGE
+    lines = [f"Your reminders ({len(waiting)}), times in {zone_label(tz_name)}:"]
+    lines += _list_lines(_numbered(waiting)[first:first + PENDING_PAGE], tz_name)
     lines.append("")
-    lines.append(f"/cancel {first + 1} removes number {first + 1}.")
+    lines.append(f"/cancel {first + 1} removes number {first + 1}. /move {first + 1} to 6pm changes its time.")
     if pages > 1:
         more = f" Send /pending {page + 1} for the next page." if page < pages else ""
-        lines.append(f"Page {page} of {pages}.{more}")
+        lines.append(f"Page {page} of {pages}.{more} /pending and a word finds one: /pending dentist.")
     return "\n".join(lines)
 
 
-def cancel_choice(count: int, argument: str) -> tuple[int | None, str]:
+def cancel_choice(waiting: list[tuple], tz_name: str, argument: str) -> tuple[int | None, str]:
     """Which reminder '/cancel <argument>' means, counted from 0, or None
-    and the answer to send when it means none."""
+    and the answer to send when it means none. The argument is the number
+    from /pending, or words: then it must fit exactly one reminder. If it
+    fits several, they are listed and nothing is cancelled."""
+    count = len(waiting)
+    argument = argument.strip()
     if count == 0:
         return None, NO_REMINDERS_TEXT
-    if not argument.isdigit():
+    if not argument:
         return None, CANCEL_USAGE_TEXT
-    if not 1 <= int(argument) <= count:
-        some = "1 reminder" if count == 1 else f"{count} reminders"
-        return None, f"There is no reminder {argument}. You have {some}: send /pending to see the numbers."
-    return int(argument) - 1, ""
+    if argument.isdigit():
+        if not 1 <= int(argument) <= count:
+            some = "1 reminder" if count == 1 else f"{count} reminders"
+            return None, f"There is no reminder {argument}. You have {some}: send /pending to see the numbers."
+        return int(argument) - 1, ""
+    if argument.lower() in ("all", "everything"):
+        return None, "I cancel one reminder at a time, so nothing goes by mistake: /cancel 2."
+    found = find_reminders(waiting, tz_name, argument)
+    if not found:
+        return None, f"No reminder has '{argument[:60]}'. {CANCEL_USAGE_TEXT}"
+    if len(found) == 1:
+        return found[0][0] - 1, ""
+    lines = [f"{len(found)} reminders have '{argument[:60]}'. Send /cancel with the number of one:"]
+    lines += _list_lines(found[:PENDING_PAGE], tz_name)
+    if len(found) > PENDING_PAGE:
+        lines.append(f"...and {len(found) - PENDING_PAGE} more.")
+    return None, "\n".join(lines)
+
+
+MOVE_USAGE_TEXT = (
+    "Send /move, the number from /pending and the new time: /move 2 to 6pm, /move 2 Friday, "
+    "/move 2 tomorrow 9am, /move 2 in 2 hours."
+)
+_READY_PART_RE = re.compile(r"(?:\d{4}-\d{2}-\d{2} )?at \d{4}(?: UTC| LT)?$")
+
+
+def move_request(argument: str) -> tuple[str, str]:
+    """'2 to 6pm' -> ('2', '6pm'): the number and the new time."""
+    words = argument.split()
+    rest = " ".join(words[1:])
+    if rest.lower().startswith("to "):
+        rest = rest[3:]
+    return (words[0] if words else ""), rest.strip()
+
+
+def plan_move(
+    number: int, fire_at_utc: datetime, text: str, repeat: tuple[str, str, str] | None,
+    new_time: str, tz_name: str, now_utc: datetime,
+) -> Plan:
+    """What '/move <number> <new_time>' does to one reminder. kind "set":
+    fire_at_utc (and repeat) is where it goes, and the reply says so.
+
+    Only a time ("6pm") keeps the date; only a date ("Friday") keeps the
+    clock time; both change both. For a repeating reminder (repeat is its
+    rule, "HH:MM" and zone) only the clock time can be changed.
+    The new time is read by plan_reminder, so everything it asks about or
+    refuses is asked about or refused here too, and nothing is moved. The
+    lines of a question are rewritten as /move lines."""
+    if not new_time:
+        return _refusal(MOVE_USAGE_TEXT, "bad time")
+    tz = ZoneInfo(tz_name)
+    old = fire_at_utc.astimezone(tz)
+    has_date = bool(
+        find_date(new_time, now_utc.astimezone(tz).date()) is not None
+        or _FROM_NOW_RE.search(new_time) or _EVERY_RE.search(new_time)
+        or _OTHER_EVERY_RE.search(new_time) or _VAGUE_RE.search(new_time)
+    )
+    if repeat is not None:
+        label = repeat_label(repeat[0])
+        if has_date:
+            return _refusal(
+                f"Number {number} repeats ({label}). I can change its time: /move {number} to 9pm. "
+                "To change its day, cancel it and send it again.",
+                "repeat",
+            )
+        asked = f"{label} {new_time}"
+    elif has_date:
+        asked = new_time
+    else:
+        asked = f"{old.date().isoformat()} {new_time}"   # the same date, a new time
+    plan = plan_reminder(asked, tz_name, now_utc)
+    if plan.kind == "ask" and plan.reasons == ("time",):
+        if has_date and repeat is None:
+            plan = plan_reminder(f"{new_time} at {old:%H%M}", tz_name, now_utc)   # a new date, the same time
+        else:
+            # No date and no time that can be read: say what is wrong with it.
+            alone = plan_reminder(new_time, tz_name, now_utc)
+            if alone.kind == "refuse":
+                return alone
+            return _refusal(f"I did not find a time in '{new_time[:60]}'. {MOVE_USAGE_TEXT}", "bad time")
+    if plan.kind == "ask":
+        lines = []
+        for line in plan.reply.splitlines():
+            ready = _READY_PART_RE.search(line) if line.startswith("  • ") else None
+            lines.append(f"  • /move {number} {ready.group(0)}" if ready else line)
+        return Plan("\n".join(lines), "ask", reasons=plan.reasons)
+    if plan.kind != "set":
+        return plan
+    if plan.description not in (asked, f"{new_time} at {old:%H%M}"):
+        return _refusal(
+            f"I read the new time, but not '{plan.description[:60]}'. Send only the time: /move {number} to 6pm.",
+            "bad time",
+        )
+    if repeat is not None and plan.repeat is None:
+        return _refusal(MOVE_USAGE_TEXT, "bad time")
+    new_repeat = plan.repeat if repeat is not None else None
+    if new_repeat is not None:
+        same = f"{new_repeat[1]:02d}:{new_repeat[2]:02d}" == repeat[1] and new_repeat[3] == repeat[2]
+    else:
+        same = plan.fire_at_utc == fire_at_utc
+    if same:
+        return _refusal(f"Number {number} is already at that time.", "bad time")
+    new = plan.fire_at_utc.astimezone(tz)
+    if new_repeat is not None:
+        rule, hour, minute, zone = new_repeat
+        said = (
+            f"Moved: '{text}' is now {repeat_label(rule)} at {hour:02d}:{minute:02d} ({zone_label(zone)}). "
+            f"Next on {format_date(plan.fire_at_utc.astimezone(ZoneInfo(zone)).date())}.\n"
+            f"Before: at {repeat[1]}."
+        )
+    else:
+        said = (
+            f"Moved: '{text}' to {format_date(new.date())} at {new:%H:%M} ({zone_label(tz_name)}).\n"
+            f"Before: {format_date(old.date())} at {old:%H:%M}."
+        )
+    return Plan(said, "set", fire_at_utc=plan.fire_at_utc, description=text, repeat=new_repeat)
 
 
 def cancelled_reply(

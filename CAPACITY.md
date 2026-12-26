@@ -44,6 +44,8 @@ I counted the calls in the code:
 | A repeating reminder going off | 0 | 4 (`ZADD` its next time into both lists, then `ZREM` this one from both) | 1 |
 | `/pending` | 1 | 3 (`GET` the time zone, `GET` the "old ones copied" mark, `ZRANGE` the chat's list) | 1 |
 | `/cancel 2` | 1 | 5 (the 3 of `/pending`, then `ZREM` from both lists) | 1 |
+| `/pending dentist` (find by a word) | 1 | 3 (the same as `/pending`; the words are matched in the bot, not in storage) | 1 |
+| `/move 2 to 6pm` | 1 | 7 (the 3 of `/pending`, `ZADD` at the new time into both lists, `ZREM` at the old time from both) | 1 |
 | `/timezone Oslo` | 1 | 2 (`GET` the old zone, `SET` the new one) | 1 |
 | A tap on Done | 1 | 0 | 0 (the reminder message is rewritten) |
 | A tap on Snooze or Tomorrow | 1 | 3 (`GET` the time zone, `ZADD` into both lists) | 0 |
@@ -73,6 +75,11 @@ about 120 messages and 60 reminders a month.
   (3,800 before `/pending`, `/cancel` and `/timezone`.)
 - Vercel calls: (1,000,000 - 43,200) / 120 = about 8,000 users.
 - Telegram: no problem at this size.
+
+Measured again after `/move` and finding by a word (26 December 2026): they
+add nothing to a normal reminder. A move costs 7 commands when it is used.
+If every user moved 5 reminders a month, that is 35 more commands each:
+(500,000 - 43,200) / 455 = about 1,000 users.
 
 So the free setup carries roughly **900 to 1,100 active users**, and
 Upstash's commands run out first. Light users cost much less. Vercel's Active
