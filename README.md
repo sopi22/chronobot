@@ -92,6 +92,15 @@ You can try it on Telegram: **@ChronoSopiBot**
   zone. Reminders you already set keep their moment. A misspelled city gets
   "did you mean" lines to send back. Until you set one, the bot uses its
   default zone and says which.
+- `/move 2 to 6pm` changes a reminder without cancelling it. Only a time
+  keeps the date, only a date (`/move 2 Friday`) keeps the clock time,
+  and `/move 2 tomorrow 9am` changes both. A repeating reminder can change
+  its clock time. If the new time is unclear, it asks with ready `/move`
+  lines and moves nothing.
+- Find a reminder in a long list: `/pending dentist` or `/pending october`
+  shows only the ones with those words, with their numbers. `/cancel
+  dentist` works when exactly one reminder fits; if several fit, it lists
+  them and cancels nothing.
 - The same reminder sent twice is kept twice. Before, two reminders with the
   same text and time were saved as one.
 - `/help` shows the same examples as `/start`. Any other command gets a
@@ -158,7 +167,7 @@ could still be 9 in the evening, but `0900` is always 24-hour time.
 | `bot/bot.py` | The Telegram bot for running on your own computer (long polling). |
 | `api/index.py` | The same bot as a small Flask function for Vercel (webhook). |
 | `reminders.py` | Saves reminders in Upstash Redis and sends them when they are due. |
-| `tests/` | 1472 tests with pytest. `tests/examples.txt` holds the example sentences, one per line, so I can add my own. |
+| `tests/` | 1526 tests with pytest. `tests/examples.txt` holds the example sentences, one per line, so I can add my own. |
 
 Made with Python 3.12, [python-telegram-bot](https://github.com/python-telegram-bot/python-telegram-bot) 21.6, Flask, httpx and tzdata.
 

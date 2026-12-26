@@ -368,14 +368,14 @@ class TestPendingAndCancel:
             "Thu 3 Jun 2027, 13:00",
             "  3. call mom",
             "",
-            "/cancel 1 removes number 1.",
+            "/cancel 1 removes number 1. /move 1 to 6pm changes its time.",
         ]
 
     def test_no_reminders(self):
         from bot.bot import NO_REMINDERS_TEXT, cancel_choice, pending_reply
 
         assert pending_reply([], TZ) == NO_REMINDERS_TEXT
-        assert cancel_choice(0, "1") == (None, NO_REMINDERS_TEXT)
+        assert cancel_choice([], TZ, "1") == (None, NO_REMINDERS_TEXT)
 
     def test_ten_on_a_page_and_the_numbers_run_on(self):
         from bot.bot import pending_reply
@@ -383,17 +383,22 @@ class TestPendingAndCancel:
         waiting = self._waiting(23)
         first = pending_reply(waiting, TZ)
         assert "  10. task 10" in first and "task 11" not in first
-        assert first.splitlines()[-1] == "Page 1 of 3. Send /pending 2 for the next page."
+        assert first.splitlines()[-1] == (
+            "Page 1 of 3. Send /pending 2 for the next page. /pending and a word finds one: /pending dentist."
+        )
         last = pending_reply(waiting, TZ, "3")
         assert "  21. task 21" in last and "  23. task 23" in last and "task 20" not in last
-        assert last.splitlines()[-2:] == ["/cancel 21 removes number 21.", "Page 3 of 3."]
+        assert last.splitlines()[-2:] == [
+            "/cancel 21 removes number 21. /move 21 to 6pm changes its time.",
+            "Page 3 of 3. /pending and a word finds one: /pending dentist.",
+        ]
 
-    @pytest.mark.parametrize("argument", ["4", "0", "two", "-1", "99999999999999999999"])
+    @pytest.mark.parametrize("argument", ["4", "0", "99999999999999999999"])
     def test_a_page_that_does_not_exist_gets_a_plain_answer(self, argument):
         from bot.bot import pending_reply
 
         reply = pending_reply(self._waiting(23), TZ, argument)
-        assert reply.startswith(("There is no page", "Send /pending"))
+        assert reply.startswith("There is no page")
 
     def test_a_full_page_of_the_longest_texts_fits_in_one_telegram_message(self):
         from bot.bot import pending_reply
@@ -403,25 +408,26 @@ class TestPendingAndCancel:
         assert len(reply) < 4096
         assert "x" * 100 + "..." in reply and "x" * 101 not in reply
 
-    @pytest.mark.parametrize("argument", ["", "two", "2.5", "-1", "1 2", "#2"])
-    def test_cancel_without_a_plain_number_says_how(self, argument):
+    @pytest.mark.parametrize("argument", ["", "  ", "two", "9.5", "-9", "#99", "zzz"])
+    def test_cancel_with_nothing_or_words_that_fit_no_reminder_says_how(self, argument):
         from bot.bot import CANCEL_USAGE_TEXT, cancel_choice
 
-        assert cancel_choice(3, argument) == (None, CANCEL_USAGE_TEXT)
+        index, reply = cancel_choice(self._waiting(3), TZ, argument)
+        assert index is None and reply.endswith(CANCEL_USAGE_TEXT)
 
     @pytest.mark.parametrize("argument", ["0", "4", "99999999999999999999"])
     def test_cancel_a_number_that_is_not_in_the_list(self, argument):
         from bot.bot import cancel_choice
 
-        index, reply = cancel_choice(3, argument)
+        index, reply = cancel_choice(self._waiting(3), TZ, argument)
         assert index is None
         assert reply == f"There is no reminder {argument}. You have 3 reminders: send /pending to see the numbers."
 
     def test_cancel_counts_from_one(self):
         from bot.bot import cancel_choice
 
-        assert cancel_choice(3, "1") == (0, "")
-        assert cancel_choice(3, "3") == (2, "")
+        assert cancel_choice(self._waiting(3), TZ, "1") == (0, "")
+        assert cancel_choice(self._waiting(3), TZ, "3") == (2, "")
 
     def test_the_answer_names_what_was_cancelled_and_its_line_sets_it_again(self):
         from bot.bot import cancelled_reply
@@ -782,6 +788,144 @@ class TestSeveralReminders:
         assert also_at_that_time([]) == ""
         assert also_at_that_time(["call dad"]) == "You already have 'call dad' at that time."
         assert also_at_that_time(["a", "b", "c", "d", "e"]) == "You already have 5 reminders at that time: 'a', 'b', 'c' and 2 more."
+
+
+class TestFindAndMove:
+    @staticmethod
+    def _list():
+        zone = ZoneInfo(TZ)
+        return [
+            (datetime(2026, 12, 15, 9, 0, tzinfo=zone), "call the dentist"),
+            (datetime(2026, 12, 15, 9, 0, tzinfo=zone), "call mom"),
+            (datetime(2026, 12, 18, 20, 0, tzinfo=zone), "take medicine", "d"),
+            (datetime(2027, 10, 20, 13, 0, tzinfo=zone), "dentist check-up"),
+        ]
+
+    @pytest.mark.parametrize(
+        "query, numbers",
+        [
+            ("dentist", [1, 4]), ("DENT", [1, 4]), ("call", [1, 2]), ("call mom", [2]), ("mom call", [2]),
+            ("october", [4]), ("oct", [4]), ("2027", [4]), ("wed", [4]), ("13:00", [4]), ("20:", [3]), ("18", [3]),
+            ("dec 15", [1, 2]), ("2026-12-15", [1, 2]), ("tuesday dentist", [1]),
+            ("all", []), ("om", []), ("zzz", []), ("?!", []),
+        ],
+    )
+    def test_words_match_the_start_of_a_word_of_the_text_or_the_date(self, query, numbers):
+        from bot.bot import find_reminders
+
+        assert [row[0] for row in find_reminders(self._list(), TZ, query)] == numbers
+
+    def test_pending_with_a_word_shows_only_those_with_their_real_numbers(self):
+        from bot.bot import pending_reply
+
+        assert pending_reply(self._list(), TZ, "dentist").splitlines() == [
+            "Your reminders with 'dentist' (2 of 4), times in Asia/Manila:",
+            "Tue 15 Dec 2026, 09:00",
+            "  1. call the dentist",
+            "Wed 20 Oct 2027, 13:00",
+            "  4. dentist check-up",
+            "",
+            "/cancel 1 removes number 1. /move 1 to 6pm changes its time.",
+        ]
+        assert pending_reply(self._list(), TZ, "zzz") == "No reminder has 'zzz'. Send /pending to see all 4."
+
+    def test_cancel_by_word_needs_exactly_one_match(self):
+        from bot.bot import cancel_choice
+
+        assert cancel_choice(self._list(), TZ, "mom") == (1, "")
+        assert cancel_choice(self._list(), TZ, "october") == (3, "")
+        index, reply = cancel_choice(self._list(), TZ, "dentist")
+        assert index is None
+        assert reply.splitlines()[0] == "2 reminders have 'dentist'. Send /cancel with the number of one:"
+        assert "  1. call the dentist" in reply and "  4. dentist check-up" in reply
+
+    def test_cancel_all_removes_nothing(self):
+        from bot.bot import cancel_choice
+
+        index, reply = cancel_choice(self._list(), TZ, "all")
+        assert index is None and reply.startswith("I cancel one reminder at a time")
+
+    def _move(self, number, new_time, now=NOW):
+        from bot.bot import plan_move
+
+        row = self._list()[number - 1]
+        repeat = ("d", "20:00", TZ) if len(row) == 3 else None
+        return plan_move(number, row[0], row[1], repeat, new_time, TZ, now)
+
+    @pytest.mark.parametrize(
+        "new_time, when",
+        [
+            ("6pm", "2027-10-20 18:00"),                 # only a time: the date stays
+            ("1830", "2027-10-20 18:30"),
+            ("Friday", "2026-12-18 13:00"),              # only a date: the clock time stays
+            ("tomorrow", "2026-12-15 13:00"),
+            ("2027.11.05", "2027-11-05 13:00"),
+            ("tomorrow 9am", "2026-12-15 09:00"),        # both
+            ("Friday at 3pm", "2026-12-18 15:00"),
+            ("in 2 hours", "2026-12-14 12:00"),
+        ],
+    )
+    def test_move_keeps_what_was_not_given(self, new_time, when):
+        plan = self._move(4, new_time)
+        assert (plan.kind, _local(plan), plan.description, plan.repeat) == ("set", when, "dentist check-up", None)
+
+    def test_the_answer_says_where_it_went_and_where_it_was(self):
+        assert self._move(4, "6pm").reply.splitlines() == [
+            "Moved: 'dentist check-up' to Wed 20 Oct 2027 at 18:00 (Asia/Manila).",
+            "Before: Wed 20 Oct 2027 at 13:00.",
+        ]
+
+    def test_to_is_optional(self):
+        from bot.bot import move_request
+
+        assert move_request("4 to 6pm") == ("4", "6pm")
+        assert move_request("4 6pm") == ("4", "6pm")
+        assert move_request("4") == ("4", "")
+        assert move_request("") == ("", "")
+        assert move_request("to 6pm") == ("to", "6pm")
+
+    def test_an_unclear_time_asks_with_move_lines_and_moves_nothing(self):
+        plan = self._move(4, "6")
+        assert (plan.kind, plan.fire_at_utc) == ("ask", None)
+        assert plan.reply.splitlines() == [
+            "❓ '6' could be 06:00 or 18:00. Send one of these:",
+            "  • /move 4 2027-10-20 at 0600",
+            "  • /move 4 2027-10-20 at 1800",
+        ]
+        from bot.bot import move_request
+
+        number, new_time = move_request(plan.reply.splitlines()[2].strip()[2:].split(" ", 1)[1])
+        again = self._move(int(number), new_time)
+        assert (again.kind, _local(again)) == ("set", "2027-10-20 18:00")
+
+    @pytest.mark.parametrize(
+        "new_time, part",
+        [
+            ("", "Send /move"), ("yesterday", "❌"), ("1354pm", "hour 13"), ("soon", "❌"),
+            ("6pm sharp please", "but not 'sharp please'"), ("13:00", "already at that time"),
+            ("2020.01.01", "❌"),
+        ],
+    )
+    def test_what_it_cannot_read_moves_nothing(self, new_time, part):
+        plan = self._move(4, new_time)
+        assert plan.kind == "refuse" and plan.fire_at_utc is None and part in plan.reply
+
+    def test_a_repeating_reminder_can_change_its_clock_time_only(self):
+        plan = self._move(3, "9pm")
+        assert (plan.kind, plan.repeat, _local(plan)) == ("set", ("d", 21, 0, TZ), "2026-12-14 21:00")
+        assert plan.reply.splitlines() == [
+            "Moved: 'take medicine' is now every day at 21:00 (Asia/Manila). Next on Mon 14 Dec 2026.",
+            "Before: at 20:00.",
+        ]
+        for new_time in ["Friday", "tomorrow 9pm", "every monday at 9pm", "in 2 hours"]:
+            plan = self._move(3, new_time)
+            assert plan.kind == "refuse" and plan.repeat is None and "Number 3 repeats (every day)" in plan.reply
+        assert "already at that time" in self._move(3, "8pm").reply
+
+    def test_a_repeating_reminder_with_an_unclear_time_asks_with_move_lines(self):
+        plan = self._move(3, "9")
+        assert plan.reply.splitlines()[1:] == ["  • /move 3 at 0900", "  • /move 3 at 2100"]
+        assert self._move(3, "at 2100").repeat == ("d", 21, 0, TZ)
 
 
 class TestEveryMessageGetsAnAnswer:
