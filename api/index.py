@@ -25,16 +25,29 @@ from zoneinfo import ZoneInfo
 
 from flask import Flask, abort, request
 import httpx
-from telegram import Bot, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import (
+    Bot,
+    CallbackQuery,
+    ForceReply,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    LinkPreviewOptions,
+    ReplyParameters,
+    Update,
+)
 from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
 from telegram.request import HTTPXRequest
 
 import reminders
 from bot.bot import (
     ALREADY_DONE_TEXT,
+    ASK_HINTS,
+    ASK_TODO,
     LIST_COMMANDS,
     TODO_COMMANDS,
-    alone_reply,
+    ask_about_reminders,
+    ask_about_todos,
+    asked_command,
     BUTTON_NOT_SAVED_TEXT,
     BUTTON_TOO_OLD_TEXT,
     BUTTONS,
@@ -274,21 +287,26 @@ async def _move(waiting: list, shown: list[tuple], argument: str, tz_name: str) 
     return plan.reply, True
 
 
-async def _todos(chat_id: int, message, command: str) -> tuple[str, bool]:
+async def _todos(chat_id: int, text: str, message, command: str) -> tuple:
     """(the answer to /todo, /todos or /done, True if the list changed).
     /done takes the place in the list right now, so the answer always
-    names what was ticked off and how to put it back."""
-    argument = split_command(message.text)[1]
+    names what was ticked off and how to put it back. text: the message, or
+    the command with the answer to its question put after it."""
+    argument = split_command(text)[1]
     try:
         stored = await reminders.list_todos(chat_id)
         texts = [text for text, _ in stored]
         if command == "/todos":
             return todos_reply(texts, argument), False
         if command == "/todo":
-            new, answer = todo_added_reply(todo_texts(message.text), len(texts))
+            new, answer = todo_added_reply(todo_texts(text), len(texts))
             if new:
                 await reminders.add_todos(chat_id, new, message.message_id, message.date)
             return answer, bool(new)
+        if not argument:
+            # /done came alone: show the list and ask which one.
+            question, asks = ask_about_todos(texts)
+            return (question, False, _asking(message, command)) if asks else (question, False)
         index, answer = done_choice(texts, argument)
         if index is None:
             return answer, False
@@ -327,7 +345,7 @@ async def _timezone(chat_id: int, text: str, current: str, own: bool) -> tuple[s
     return answer, True
 
 
-async def _pending_or_cancel(chat_id: int, text: str, tz_name: str) -> tuple[str, bool]:
+async def _pending_or_cancel(chat_id: int, text: str, tz_name: str, message) -> tuple:
     """(the answer to /pending, /cancel or /move, True if a reminder was
     taken out or moved). All three read the chat's own list.
     The number in /cancel is the place in that list right now. If a
@@ -339,6 +357,10 @@ async def _pending_or_cancel(chat_id: int, text: str, tz_name: str) -> tuple[str
         if command == "/pending":
             return pending_reply([(r.fire_at_utc, r.description, r.repeat) for r in waiting], tz_name, argument), False
         shown = [(r.fire_at_utc, r.description, r.repeat) for r in waiting]
+        if not argument:
+            # /cancel or /move came alone: show the list and ask which one.
+            question, asks = ask_about_reminders(command, shown, tz_name)
+            return (question, False, _asking(message, command)) if asks else (question, False)
         if command == "/move":
             return await _move(waiting, shown, argument, tz_name)
         index, answer = cancel_choice(shown, tz_name, argument)
@@ -412,7 +434,7 @@ _ASK_AGAIN_FOR = timedelta(minutes=10)
 _NEVER_LEFT = (httpx.ConnectTimeout, httpx.ConnectError, httpx.PoolTimeout)
 
 
-async def _send_answer(bot: Bot, chat_id: int, text: str, update_id: int) -> str:
+async def _send_answer(bot: Bot, chat_id: int, text: str, update_id: int, extras: dict | None = None) -> str:
     """Send one answer, with a second try. Returns
       "sent"       it went out;
       "refused"    the bot is blocked or the chat is gone: trying again cannot help;
@@ -430,7 +452,7 @@ async def _send_answer(bot: Bot, chat_id: int, text: str, update_id: int) -> str
     for attempt in (1, 2):
         pause = _RETRY_PAUSE_SECONDS
         try:
-            await bot.send_message(chat_id, text)
+            await bot.send_message(chat_id, text, **(extras or {}))
             return "sent"
         except (Forbidden, BadRequest) as error:
             logger.warning("Answer to update_id=%s refused by Telegram (%s)", update_id, type(error).__name__)
@@ -468,8 +490,8 @@ async def _handle(update: Update, bot: Bot) -> bool:
     answer = await _answer_to(update)
     if answer is None:
         return True
-    chat_id, text, changed = answer
-    outcome = await _send_answer(bot, chat_id, text, update.update_id)
+    chat_id, text, changed, *extras = answer
+    outcome = await _send_answer(bot, chat_id, text, update.update_id, extras[0] if extras else None)
     if outcome != "not sent":
         return True
     message = update.message or update.edited_message
@@ -484,9 +506,34 @@ async def _handle(update: Update, bot: Bot) -> bool:
     return False
 
 
-async def _answer_to(update: Update) -> tuple[int, str, bool] | None:
+def _asking(message, command: str) -> dict:
+    """What goes with a question so that the next message answers it:
+    Telegram opens the answer box as a reply to the question. In a group
+    the question is tied to the message that asked, so only that person
+    gets the answer box."""
+    extras = {"reply_markup": ForceReply(selective=True, input_field_placeholder=ASK_HINTS[command])}
+    if message.chat.type != "private":
+        extras["reply_parameters"] = ReplyParameters(message_id=message.message_id)
+    return extras
+
+
+def _answered_question(message) -> str | None:
+    """The command this message answers, if it is a reply to one of this
+    bot's own questions (see bot.asked_command). A reply to anything else,
+    or to another bot, is a normal message."""
+    replied = message.reply_to_message
+    if replied is None or replied.from_user is None:
+        return None
+    if str(replied.from_user.id) != os.environ.get("TELEGRAM_BOT_TOKEN", "").split(":")[0]:
+        return None
+    return asked_command(replied.text)
+
+
+async def _answer_to(update: Update) -> tuple | None:
     """What to answer one message with: (chat, text, True if something was
-    saved or changed for it), or None for an update that gets no answer."""
+    saved or changed for it), or None for an update that gets no answer.
+    A fourth item, if there, holds extra settings for sending that answer
+    (a question that waits for its reply; no link preview)."""
     message = update.message
     if message is None:
         # An edited message is answered in a private chat; every other kind
@@ -505,14 +552,22 @@ async def _answer_to(update: Update) -> tuple[int, str, bool] | None:
         if message.chat.type == "private":
             return chat_id, TEXT_ONLY_TEXT, False
         return None
+    if not text.startswith("/"):
+        # The answer to a question the bot asked after a command came alone:
+        # read it as that command with these words. A message that is itself
+        # a command is never an answer; the command wins.
+        asked = _answered_question(message)
+        if asked:
+            text = f"{asked} {text}"
     command, argument = split_command(text) if text.startswith("/") else ("", "")
-    if command and not argument and alone_reply(command):
-        # Picked from the "/" list, so it came with nothing after it: say how
-        # to use it. Nothing is read from storage for that.
-        return chat_id, alone_reply(command), False
+    if command == "/todo" and not argument:
+        return chat_id, ASK_TODO, False, _asking(message, command)   # nothing is read from storage for this
     if command in TODO_COMMANDS:
         # To-dos have no time, so the chat's time zone is not read for them.
-        return (chat_id, *await _todos(chat_id, message, command))
+        return (chat_id, *await _todos(chat_id, text, message, command))
+    if command == "/about":
+        # No preview card under it: the link in the text is a credit, not an advert.
+        return chat_id, command_reply(text), False, {"link_preview_options": LinkPreviewOptions(is_disabled=True)}
     if command and command not in LIST_COMMANDS:
         return chat_id, command_reply(text), False
     # Everything from here on shows or reads a clock time, so it needs the
@@ -528,7 +583,7 @@ async def _answer_to(update: Update) -> tuple[int, str, bool] | None:
     if command == "/timezone":
         return (chat_id, *await _timezone(chat_id, text, tz_name, own_zone is not None))
     if command:
-        return (chat_id, *await _pending_or_cancel(chat_id, text, tz_name))
+        return (chat_id, *await _pending_or_cancel(chat_id, text, tz_name, message))
 
     now = datetime.now(timezone.utc)
     plans, reply = plan_message(text, tz_name, now)

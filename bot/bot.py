@@ -116,7 +116,7 @@ COMMANDS = (
     ("menu", "🌸 Everything I can do"),
     ("pending", "⏰ See your reminders"),
     ("move", "🎀 Change a reminder's time"),
-    ("cancel", "✖️ Remove a reminder"),
+    ("cancel", "❌ Remove a reminder"),
     ("todo", "📝 Add a to-do with no time"),
     ("todos", "📋 See your to-do list"),
     ("done", "✅ Tick off a to-do"),
@@ -173,8 +173,11 @@ START_TEXT = (
     "No time? Keep it as a to-do:\n"
     "/todo buy a notebook\n"
     "\n"
-    "First, check your time zone: /timezone\n"
-    "See everything I can do: /menu\n"
+    "First, check your time zone:\n"
+    "/timezone\n"
+    "\n"
+    "See everything I can do:\n"
+    "/menu\n"
     "\n"
     "If a time is unclear, I ask. I never guess ☕"
 )
@@ -390,13 +393,52 @@ def command_reply(text: str) -> str:
     return UNKNOWN_COMMAND_TEXT
 
 
-def alone_reply(command: str) -> str | None:
-    """The answer for a command that needs something after it and came
-    alone, as it does when it is picked from the "/" list: how to use it,
-    with an example. None for a command that works alone."""
-    return {
-        "/cancel": CANCEL_USAGE_TEXT, "/move": MOVE_USAGE_TEXT, "/todo": TODO_USAGE_TEXT, "/done": DONE_USAGE_TEXT,
-    }.get(command)
+# ---- a command that came alone
+# A command picked from the "/" list is sent at once with nothing after it,
+# and on Telegram Web pressing Enter with that list open drops the words
+# typed after the command. So a command that needs more asks for it, and
+# the next message answers. The bot sends the question with Telegram's
+# "force reply": the answer then arrives as a reply to the question, and
+# the LAST LINE of the question says which command it belongs to. Nothing
+# is stored for it.
+ASK_TODO = "📝 What should I add? Just type it."
+ASK_CANCEL = "Which one should I remove? Send its number or a word."
+ASK_DONE = "Which one is done? Send its number or a word."
+ASK_MOVE = "Which one, and to when? Like: 2 to 6pm"
+_QUESTIONS = {ASK_TODO: "/todo", ASK_CANCEL: "/cancel", ASK_DONE: "/done", ASK_MOVE: "/move"}
+# What is shown, greyed, in the box where the answer is typed.
+ASK_HINTS = {"/todo": "buy a notebook", "/cancel": "2", "/done": "2", "/move": "2 to 6pm"}
+
+
+def asked_command(question: str | None) -> str | None:
+    """The command a message of the bot was asking for, or None if that
+    message was not one of the four questions."""
+    lines = (question or "").strip().splitlines()
+    return _QUESTIONS.get(lines[-1].strip()) if lines else None
+
+
+def ask_about_reminders(command: str, waiting: list[tuple], tz_name: str) -> tuple[str, bool]:
+    """For /cancel or /move alone: (the list with the question under it,
+    True), or (the "no reminders" text, False) when there is nothing to
+    ask about. waiting as for pending_reply."""
+    if not waiting:
+        return NO_REMINDERS_TEXT, False
+    lines = [f"Your reminders ({len(waiting)}), times in {zone_label(tz_name)}:"]
+    lines += _list_lines(_numbered(waiting)[:PENDING_PAGE], tz_name)
+    if len(waiting) > PENDING_PAGE:
+        lines.append(f"...and {len(waiting) - PENDING_PAGE} more. /pending 2 shows them.")
+    return "\n".join(lines + ["", ASK_CANCEL if command == "/cancel" else ASK_MOVE]), True
+
+
+def ask_about_todos(texts: list[str]) -> tuple[str, bool]:
+    """For /done alone: (the list with the question under it, True), or
+    (the "empty list" text, False)."""
+    if not texts:
+        return NO_TODOS_TEXT, False
+    lines = [f"Your to-dos ({len(texts)}):"] + _todo_lines(texts, range(min(PENDING_PAGE, len(texts))))
+    if len(texts) > PENDING_PAGE:
+        lines.append(f"...and {len(texts) - PENDING_PAGE} more. /todos 2 shows them.")
+    return "\n".join(lines + ["", ASK_DONE]), True
 
 
 # ---- to-dos: things to do with no time. Kept apart from reminders: nothing

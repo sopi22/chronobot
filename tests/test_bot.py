@@ -1180,7 +1180,10 @@ class TestMenu:
             assert plan.kind == "set", (line, plan.reply)
 
     def test_every_command_line_in_the_menu_and_the_welcome_is_a_real_command_with_its_example(self):
-        from bot.bot import MENU_TEXT, START_TEXT, UNKNOWN_COMMAND_TEXT, alone_reply, command_reply, split_command
+        from bot.bot import (
+            CANCEL_USAGE_TEXT, DONE_USAGE_TEXT, MENU_TEXT, MOVE_USAGE_TEXT, START_TEXT, TODO_USAGE_TEXT,
+            UNKNOWN_COMMAND_TEXT, command_reply, split_command,
+        )
 
         lines = [line for text in (MENU_TEXT, START_TEXT) for line in text.splitlines() if line.startswith("/")]
         assert len(lines) >= 11
@@ -1188,18 +1191,25 @@ class TestMenu:
             command, _ = split_command(line)
             assert command_reply(command) != UNKNOWN_COMMAND_TEXT, line
         # the examples with something after the command are the ones the usage texts name
-        assert "/todo buy a notebook" in MENU_TEXT and "/todo buy a notebook" in alone_reply("/todo")
-        assert "/move 2 to 6pm" in MENU_TEXT and "/move 2 to 6pm" in alone_reply("/move")
-        assert "/cancel 2" in MENU_TEXT and "/cancel 2" in alone_reply("/cancel")
-        assert "/done 2" in MENU_TEXT and "/done 2" in alone_reply("/done")
+        assert "/todo buy a notebook" in MENU_TEXT and "/todo buy a notebook" in TODO_USAGE_TEXT
+        assert "/move 2 to 6pm" in MENU_TEXT and "/move 2 to 6pm" in MOVE_USAGE_TEXT
+        assert "/cancel 2" in MENU_TEXT and "/cancel 2" in CANCEL_USAGE_TEXT
+        assert "/done 2" in MENU_TEXT and "/done 2" in DONE_USAGE_TEXT
 
-    def test_a_command_that_needs_something_after_it_says_how_when_it_comes_alone(self):
-        from bot.bot import alone_reply
+    def test_in_the_welcome_a_command_is_on_a_line_of_its_own(self):
+        from bot.bot import START_TEXT
 
-        for command in ["/cancel", "/move", "/todo", "/done"]:
-            assert alone_reply(command).startswith(f"Send {command}"), command
-        for command in ["/pending", "/todos", "/timezone", "/menu", "/help", "/about", "/start", "/foo", ""]:
-            assert alone_reply(command) is None, command
+        # On a phone "check your time zone: /timezone" broke after the "/".
+        lines = START_TEXT.splitlines()
+        assert lines[lines.index("First, check your time zone:") + 1] == "/timezone"
+        assert lines[lines.index("See everything I can do:") + 1] == "/menu"
+        for line in lines:
+            assert "/" not in line or line.startswith("/"), line
+
+    def test_the_sign_of_cancel_can_be_seen_on_a_dark_screen(self):
+        from bot.bot import COMMANDS
+
+        assert dict(COMMANDS)["cancel"] == "❌ Remove a reminder"
 
     def test_the_texts_fit_in_one_telegram_message_and_are_plain_text(self):
         from bot.bot import HELP_TEXT, MENU_TEXT, START_TEXT
@@ -1210,3 +1220,64 @@ class TestMenu:
         assert MENU_TEXT.splitlines()[0] == "🌸 chronobot menu"
         assert START_TEXT.splitlines()[0] == "🌸 Hi, I'm chronobot!"
         assert MENU_TEXT.splitlines()[-1] == START_TEXT.splitlines()[-1] == "If a time is unclear, I ask. I never guess ☕"
+
+
+class TestACommandThatCameAlone:
+    """Picked from the "/" list, or typed on Telegram Web with Enter, a
+    command arrives with nothing after it. It asks, and the next message
+    answers."""
+
+    def test_the_last_line_of_a_question_says_which_command_it_is(self):
+        from bot.bot import ASK_CANCEL, ASK_DONE, ASK_MOVE, ASK_TODO, asked_command
+
+        assert asked_command(ASK_TODO) == "/todo"
+        assert asked_command("Your reminders (2):\n  1. a\n\n" + ASK_CANCEL) == "/cancel"
+        assert asked_command("list\n\n" + ASK_MOVE + "\n") == "/move"
+        assert asked_command("list\n\n" + ASK_DONE) == "/done"
+        for other in [None, "", "   ", "⏰ Reminder: call mom", "✅ 'call mom' on Mon", ASK_TODO + "\nsomething after it", "What should I add?"]:
+            assert asked_command(other) is None, other
+
+    def test_cancel_and_move_alone_show_the_list_with_the_question_under_it(self):
+        from bot.bot import ASK_CANCEL, ASK_MOVE, NO_REMINDERS_TEXT, ask_about_reminders, asked_command
+
+        when = datetime(2026, 12, 15, 9, 0, tzinfo=ZoneInfo(TZ))
+        waiting = [(when, "call mom"), (when, "take medicine", "d")]
+        text, asks = ask_about_reminders("/cancel", waiting, TZ)
+        assert asks is True
+        assert text.splitlines() == [
+            "Your reminders (2), times in Asia/Manila:",
+            "Tue 15 Dec 2026, 09:00",
+            "  1. call mom",
+            "  2. take medicine (every day)",
+            "",
+            ASK_CANCEL,
+        ]
+        text, asks = ask_about_reminders("/move", waiting, TZ)
+        assert asks and text.splitlines()[-1] == ASK_MOVE and asked_command(text) == "/move"
+        assert ask_about_reminders("/cancel", [], TZ) == (NO_REMINDERS_TEXT, False)   # nothing to ask about
+
+    def test_done_alone_shows_the_to_dos_with_the_question_under_it(self):
+        from bot.bot import ASK_DONE, NO_TODOS_TEXT, ask_about_todos
+
+        text, asks = ask_about_todos(["buy a notebook", "call the bank"])
+        assert asks and text.splitlines() == ["Your to-dos (2):", "  1. buy a notebook", "  2. call the bank", "", ASK_DONE]
+        assert ask_about_todos([]) == (NO_TODOS_TEXT, False)
+
+    def test_a_long_list_shows_ten_says_how_many_more_and_fits_in_one_message(self):
+        from bot.bot import ask_about_reminders, ask_about_todos, asked_command
+
+        when = datetime(2026, 12, 15, 9, 0, tzinfo=ZoneInfo(TZ))
+        text, _ = ask_about_reminders("/cancel", [(when, "x" * 500)] * 23, TZ)
+        assert "...and 13 more. /pending 2 shows them." in text and len(text) < 4096 and asked_command(text) == "/cancel"
+        text, _ = ask_about_todos(["x" * 500] * 23)
+        assert "...and 13 more. /todos 2 shows them." in text and len(text) < 4096 and asked_command(text) == "/done"
+
+    def test_the_grey_hint_in_the_answer_box_is_an_answer_that_works(self):
+        from bot.bot import ASK_HINTS, done_choice, move_request, todo_texts
+
+        assert set(ASK_HINTS) == {"/todo", "/cancel", "/done", "/move"}
+        assert todo_texts(f"/todo {ASK_HINTS['/todo']}") == ["buy a notebook"]
+        assert done_choice(["a", "b"], ASK_HINTS["/done"]) == (1, "")
+        assert move_request(ASK_HINTS["/move"]) == ("2", "6pm")
+        for hint in ASK_HINTS.values():
+            assert 1 <= len(hint) <= 64    # Telegram's limit for that hint
