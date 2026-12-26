@@ -32,6 +32,9 @@ from telegram.request import HTTPXRequest
 import reminders
 from bot.bot import (
     ALREADY_DONE_TEXT,
+    LIST_COMMANDS,
+    TODO_COMMANDS,
+    alone_reply,
     BUTTON_NOT_SAVED_TEXT,
     BUTTON_TOO_OLD_TEXT,
     BUTTONS,
@@ -279,7 +282,7 @@ async def _todos(chat_id: int, message, command: str) -> tuple[str, bool]:
     try:
         stored = await reminders.list_todos(chat_id)
         texts = [text for text, _ in stored]
-        if command == "/todos" or (command == "/todo" and not argument):
+        if command == "/todos":
             return todos_reply(texts, argument), False
         if command == "/todo":
             new, answer = todo_added_reply(todo_texts(message.text), len(texts))
@@ -502,11 +505,15 @@ async def _answer_to(update: Update) -> tuple[int, str, bool] | None:
         if message.chat.type == "private":
             return chat_id, TEXT_ONLY_TEXT, False
         return None
-    command = split_command(text)[0] if text.startswith("/") else ""
-    if command in ("/todo", "/todos", "/done"):
+    command, argument = split_command(text) if text.startswith("/") else ("", "")
+    if command and not argument and alone_reply(command):
+        # Picked from the "/" list, so it came with nothing after it: say how
+        # to use it. Nothing is read from storage for that.
+        return chat_id, alone_reply(command), False
+    if command in TODO_COMMANDS:
         # To-dos have no time, so the chat's time zone is not read for them.
         return (chat_id, *await _todos(chat_id, message, command))
-    if command and command not in ("/pending", "/cancel", "/move", "/timezone"):
+    if command and command not in LIST_COMMANDS:
         return chat_id, command_reply(text), False
     # Everything from here on shows or reads a clock time, so it needs the
     # chat's own time zone. If that cannot be read, the bot does not carry
