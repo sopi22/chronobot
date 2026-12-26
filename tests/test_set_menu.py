@@ -149,3 +149,19 @@ def test_a_token_with_a_line_end_or_spaces_around_it_is_read_clean(set_menu, tmp
     path = tmp_path / ".env"
     path.write_bytes(f"\ufeffTELEGRAM_BOT_TOKEN =  {TOKEN}  \r\n".encode("utf-8"))
     assert set_menu.read_token(path) == TOKEN
+
+
+@pytest.mark.parametrize("method, name", [
+    ("getMyCommands", "the list"), ("getMyDescription", "the description"),
+    ("getMyShortDescription", "the short description"), ("getChatMenuButton", "the menu button"),
+])
+def test_a_failed_read_back_is_said_as_that_and_not_as_a_wrong_text(set_menu, env_file, capsys, method, name):
+    # Seen for real: the internet dropped one call, and the script said
+    # "NOT the same as in bot/bot.py" although everything was set.
+    telegram = FakeTelegram(fail={method: lambda url: urllib.error.URLError(f"could not reach {url}")})
+    code, out = _run(set_menu, env_file, telegram, capsys)
+    assert code == 1
+    assert f"All four were set, but I could not read {name} back" in out
+    assert "NOT the same" not in out and "All four are as in" not in out
+    assert TOKEN not in out and "api.telegram.org" not in out
+    assert [m for m, _ in telegram.calls][:4] == ["setMyCommands", "setMyDescription", "setMyShortDescription", "setChatMenuButton"]
