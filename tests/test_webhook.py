@@ -122,25 +122,6 @@ class TestCommands:
                 send.assert_awaited_once_with(999, want)   # two arguments only: plain text, no Markdown or HTML mode
         own_zone.assert_not_awaited()                      # and nothing is read from storage for them
 
-    @pytest.mark.parametrize("command", ["/cancel", "/move", "/todo", "/done"])
-    def test_a_command_picked_from_the_list_comes_alone_and_gets_its_example(self, client, own_zone, command):
-        from bot.bot import alone_reply
-
-        with (
-            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
-            patch("api.index.reminders.list_reminders", new_callable=AsyncMock) as listed,
-            patch("api.index.reminders.list_todos", new_callable=AsyncMock) as todos,
-            patch("api.index.reminders.cancel_reminder", new_callable=AsyncMock) as cancel,
-            patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store,
-            patch("api.index.reminders.add_todos", new_callable=AsyncMock) as add,
-            patch("api.index.reminders.remove_todo", new_callable=AsyncMock) as remove,
-        ):
-            for text in (command, f"{command}@ChronoSopiBot", f"{command}   "):
-                assert _post(client, text).status_code == 200
-        assert [call.args for call in send.await_args_list] == [(999, alone_reply(command))] * 3
-        for touched in (listed, todos, cancel, store, add, remove, own_zone):
-            touched.assert_not_awaited()                   # nothing is read or changed
-
     def test_unknown_command_gets_a_short_answer(self, client):
         from bot.bot import UNKNOWN_COMMAND_TEXT
 
@@ -1317,3 +1298,215 @@ class TestTodos:
             patch("api.index.reminders.list_todos", new_callable=AsyncMock, return_value=[]),
         ):
             assert _post_update(client, update).status_code == 503     # nothing changed: may come again
+
+
+class TestACommandThatCameAlone:
+    BOT_ID = 123456   # the number before ":" in the test token
+
+    @staticmethod
+    def _stored():
+        return TestPendingAndCancel._stored("call mom", "pay rent")
+
+    TODOS = [("buy a notebook", "raw 1"), ("call the bank", "raw 2")]
+
+    def _update(self, text, reply_to=None, chat_type="private", from_bot=True, bot_id=None, **content):
+        import time
+
+        message = {"message_id": 50, "date": int(time.time()), "chat": {"id": 999, "type": chat_type}, **content}
+        if text is not None:
+            message["text"] = text
+        if reply_to is not None:
+            message["reply_to_message"] = {
+                "message_id": 40, "date": 0, "chat": {"id": 999, "type": chat_type}, "text": reply_to,
+                "from": {"id": self.BOT_ID if bot_id is None else bot_id, "is_bot": from_bot, "first_name": "b"},
+            }
+        return {"update_id": 9, "message": message}
+
+    def _post(self, client, update, stored=None, todos=None, send_results=None):
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock, side_effect=send_results) as send,
+            patch("api.index.reminders.list_reminders", new_callable=AsyncMock, return_value=self._stored() if stored is None else stored) as listed,
+            patch("api.index.reminders.list_todos", new_callable=AsyncMock, return_value=self.TODOS if todos is None else todos) as list_todos,
+            patch("api.index.reminders.cancel_reminder", new_callable=AsyncMock, return_value=True) as cancel,
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store,
+            patch("api.index.reminders.add_todos", new_callable=AsyncMock) as add,
+            patch("api.index.reminders.remove_todo", new_callable=AsyncMock, return_value=True) as remove,
+        ):
+            resp = _post_update(client, update)
+        return resp, send, dict(listed=listed, list_todos=list_todos, cancel=cancel, store=store, add=add, remove=remove)
+
+    def _nothing_changed(self, calls):
+        for name in ("cancel", "store", "add", "remove"):
+            calls[name].assert_not_awaited()
+
+    # ---- the question
+
+    def test_todo_alone_asks_what_to_add_and_reads_nothing(self, client, own_zone):
+        from bot.bot import ASK_TODO
+
+        resp, send, calls = self._post(client, self._update("/todo"))
+        assert resp.status_code == 200
+        assert send.await_args.args == (999, ASK_TODO)
+        markup = send.await_args.kwargs["reply_markup"]
+        assert (markup.force_reply, markup.selective, markup.input_field_placeholder) == (True, True, "buy a notebook")
+        self._nothing_changed(calls)
+        calls["list_todos"].assert_not_awaited()
+        own_zone.assert_not_awaited()
+
+    @pytest.mark.parametrize("command, question, hint", [
+        ("/cancel", "Which one should I remove? Send its number or a word.", "2"),
+        ("/move", "Which one, and to when? Like: 2 to 6pm", "2 to 6pm"),
+    ])
+    def test_cancel_and_move_alone_show_the_list_and_ask(self, client, command, question, hint):
+        resp, send, calls = self._post(client, self._update(command))
+        text = send.await_args.args[-1]
+        assert text.splitlines()[:4] == ["Your reminders (2), times in Asia/Manila:", "Thu 3 Jun 2027, 13:00", "  1. call mom", "  2. pay rent"]
+        assert text.splitlines()[-1] == question
+        assert send.await_args.kwargs["reply_markup"].input_field_placeholder == hint
+        self._nothing_changed(calls)
+
+    def test_done_alone_shows_the_to_dos_and_asks(self, client):
+        resp, send, calls = self._post(client, self._update("/done"))
+        text = send.await_args.args[-1]
+        assert text.splitlines() == ["Your to-dos (2):", "  1. buy a notebook", "  2. call the bank", "", "Which one is done? Send its number or a word."]
+        assert send.await_args.kwargs["reply_markup"].force_reply is True
+        self._nothing_changed(calls)
+
+    @pytest.mark.parametrize("command", ["/cancel", "/move", "/done"])
+    def test_with_an_empty_list_there_is_no_question(self, client, command):
+        from bot.bot import NO_REMINDERS_TEXT, NO_TODOS_TEXT
+
+        resp, send, calls = self._post(client, self._update(command), stored=[], todos=[])
+        want = NO_TODOS_TEXT if command == "/done" else NO_REMINDERS_TEXT
+        send.assert_awaited_once_with(999, want)      # two arguments: no answer box is opened
+        self._nothing_changed(calls)
+
+    def test_in_a_group_the_question_is_tied_to_the_message_that_asked(self, client):
+        resp, send, _ = self._post(client, self._update("/todo", chat_type="group"))
+        assert send.await_args.kwargs["reply_parameters"].message_id == 50
+        resp, send, _ = self._post(client, self._update("/todo"))
+        assert "reply_parameters" not in send.await_args.kwargs
+
+    # ---- the answer
+
+    def test_the_next_message_is_the_to_do_also_several_lines(self, client, own_zone):
+        from bot.bot import ASK_TODO
+
+        resp, send, calls = self._post(client, self._update("buy pens\nbuy paper", reply_to=ASK_TODO))
+        assert calls["add"].await_args.args[1] == ["buy pens", "buy paper"]
+        assert send.await_args.args[-1].splitlines()[0] == "📝 2 to-dos added:"
+        calls["store"].assert_not_awaited()            # not read as a reminder
+        own_zone.assert_not_awaited()
+
+    def test_a_to_do_with_a_time_in_it_stays_a_to_do(self, client):
+        from bot.bot import ASK_TODO
+
+        resp, send, calls = self._post(client, self._update("call mom at 5pm", reply_to=ASK_TODO))
+        assert calls["add"].await_args.args[1] == ["call mom at 5pm"]
+        calls["store"].assert_not_awaited()
+
+    def test_a_number_or_a_word_answers_cancel(self, client):
+        question = "Your reminders (2), times in Asia/Manila:\n  1. call mom\n  2. pay rent\n\nWhich one should I remove? Send its number or a word."
+        for answer in ["2", "rent", " 2 "]:
+            resp, send, calls = self._post(client, self._update(answer, reply_to=question))
+            calls["cancel"].assert_awaited_once()
+            assert calls["cancel"].await_args.args[0].description == "pay rent"
+            assert send.await_args.args[-1].startswith("Cancelled: 'pay rent'")
+
+    def test_an_answer_to_done_ticks_it_off(self, client):
+        question = "Your to-dos (2):\n  1. buy a notebook\n\nWhich one is done? Send its number or a word."
+        resp, send, calls = self._post(client, self._update("bank", reply_to=question))
+        calls["remove"].assert_awaited_once_with(999, "raw 2")
+        assert send.await_args.args[-1].startswith("✅ Done: call the bank")
+
+    def test_an_answer_to_move_moves_it(self, client):
+        question = "list\n\nWhich one, and to when? Like: 2 to 6pm"
+        resp, send, calls = self._post(client, self._update("2 to 6pm", reply_to=question))
+        calls["store"].assert_awaited_once()
+        calls["cancel"].assert_awaited_once()
+        assert send.await_args.args[-1].startswith("Moved: 'pay rent' to Thu 3 Jun 2027 at 18:00")
+
+    # ---- the tricky cases
+
+    def test_an_answer_that_is_itself_a_command_is_that_command(self, client):
+        from bot.bot import ASK_TODO, MENU_TEXT
+
+        resp, send, calls = self._post(client, self._update("/menu", reply_to=ASK_TODO))
+        send.assert_awaited_once_with(999, MENU_TEXT)
+        self._nothing_changed(calls)
+        resp, send, calls = self._post(client, self._update("/todos", reply_to=ASK_TODO))
+        assert send.await_args.args[-1].startswith("Your to-dos (2):")
+        calls["add"].assert_not_awaited()
+
+    def test_a_number_that_is_not_in_the_list_any_more_changes_nothing(self, client):
+        question = "old list\n\nWhich one should I remove? Send its number or a word."
+        resp, send, calls = self._post(client, self._update("7", reply_to=question))
+        assert send.await_args.args[-1].startswith("There is no reminder 7. You have 2 reminders:")
+        self._nothing_changed(calls)
+
+    def test_a_reply_to_an_old_question_names_what_it_removed(self, client):
+        # The list has changed since the question: number 1 is another reminder now.
+        question = "Your reminders (2):\n  1. something that is gone\n\nWhich one should I remove? Send its number or a word."
+        resp, send, calls = self._post(client, self._update("1", reply_to=question))
+        assert send.await_args.args[-1].splitlines()[0].startswith("Cancelled: 'call mom' on ")
+        assert "To set it again, send this:" in send.await_args.args[-1]
+
+    def test_a_word_that_fits_several_lists_them_and_changes_nothing(self, client):
+        question = "list\n\nWhich one should I remove? Send its number or a word."
+        stored = TestPendingAndCancel._stored("call mom", "call dad")
+        resp, send, calls = self._post(client, self._update("call", reply_to=question), stored=stored)
+        assert send.await_args.args[-1].startswith("2 reminders have 'call'.")
+        self._nothing_changed(calls)
+
+    def test_a_reply_to_another_message_of_the_bot_is_a_normal_message(self, client):
+        for other in ["⏰ Reminder: call mom", "✅ 'call mom' on Thu 3 Jun 2027 at 13:00 (Asia/Manila)", "🌸 chronobot menu"]:
+            resp, send, calls = self._post(client, self._update("call dad 2028-06-02 at 5pm", reply_to=other))
+            calls["store"].assert_awaited_once()                       # read as a reminder, as always
+            assert calls["store"].await_args.args[0].description == "call dad"
+            calls["add"].assert_not_awaited()
+
+    def test_a_reply_to_the_same_words_from_someone_else_is_a_normal_message(self, client):
+        from bot.bot import ASK_TODO
+
+        for update in [
+            self._update("buy pens", reply_to=ASK_TODO, bot_id=777),                    # another bot
+            self._update("buy pens", reply_to=ASK_TODO, from_bot=False, bot_id=555),     # a person who typed the same text
+        ]:
+            resp, send, calls = self._post(client, update)
+            calls["add"].assert_not_awaited()
+            assert "I didn't find a time in that" in send.await_args.args[-1]
+
+    def test_a_photo_as_the_answer_is_told_text_only(self, client):
+        from bot.bot import ASK_TODO, TEXT_ONLY_TEXT
+
+        photo = {"photo": [{"file_id": "f", "file_unique_id": "u", "width": 1, "height": 1}]}
+        resp, send, calls = self._post(client, self._update(None, reply_to=ASK_TODO, **photo))
+        send.assert_awaited_once_with(999, TEXT_ONLY_TEXT)
+        self._nothing_changed(calls)
+
+    def test_a_failed_question_may_come_again_but_a_failed_answer_after_a_change_does_not(self, client):
+        from bot.bot import ASK_TODO
+
+        failure = TestSecondTryForAFailedAnswer._failure
+        # the question was not delivered and nothing changed: Telegram may send "/todo" again
+        resp, send, calls = self._post(client, self._update("/todo"), send_results=[failure(), failure()])
+        assert resp.status_code == 503
+        assert "reply_markup" in send.await_args_list[1].kwargs          # the second try is the same question
+        # the to-do was added, then the answer failed twice: not asked again, so it is not added twice
+        resp, send, calls = self._post(client, self._update("buy pens", reply_to=ASK_TODO), send_results=[failure(), failure()])
+        assert resp.status_code == 200
+        calls["add"].assert_awaited_once()
+
+    def test_a_command_with_its_words_in_one_message_works_as_before(self, client):
+        resp, send, calls = self._post(client, self._update("/todo buy pens"))
+        assert calls["add"].await_args.args[1] == ["buy pens"]
+        assert "reply_markup" not in send.await_args.kwargs
+        resp, send, calls = self._post(client, self._update("/cancel 2"))
+        assert send.await_args.args[-1].startswith("Cancelled: 'pay rent'")
+
+    def test_about_is_sent_with_no_link_preview(self, client):
+        from bot.bot import ABOUT_TEXT
+
+        resp, send, _ = self._post(client, self._update("/about"))
+        assert send.await_args.args == (999, ABOUT_TEXT)
+        assert send.await_args.kwargs["link_preview_options"].is_disabled is True

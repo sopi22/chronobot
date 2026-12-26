@@ -137,6 +137,13 @@ You can try it on Telegram: **@ChronoSopiBot**
 | `/timezone Oslo` | Sets your time zone. `/timezone` alone shows it |
 | `/about` | Who made the bot, and its license |
 
+`/todo`, `/cancel`, `/done` and `/move` can also be sent alone: the bot then
+asks for the rest ("What should I add? Just type it.") and your next message
+answers it. That is what happens when you pick a command from the "/" list.
+It also happens on Telegram Web when you press Enter while that list is
+open: only the command is sent and the words after it are dropped. To send
+a command with its words in one go there, click the arrow button.
+
 Everything else you send is read as a reminder.
 
 ## Example
@@ -191,7 +198,7 @@ could still be 9 in the evening, but `0900` is always 24-hour time.
 | `bot/bot.py` | The Telegram bot for running on your own computer (long polling). |
 | `api/index.py` | The same bot as a small Flask function for Vercel (webhook). |
 | `reminders.py` | Saves reminders in Upstash Redis and sends them when they are due. |
-| `tests/` | 1584 tests with pytest. `tests/examples.txt` holds the example sentences, one per line, so I can add my own. |
+| `tests/` | 1609 tests with pytest. `tests/examples.txt` holds the example sentences, one per line, so I can add my own. |
 
 Made with Python 3.12, [python-telegram-bot](https://github.com/python-telegram-bot/python-telegram-bot) 21.6, Flask, httpx and tzdata.
 
