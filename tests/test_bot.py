@@ -1095,6 +1095,19 @@ class TestEveryMessageGetsAnAnswer:
         for n, (update, want) in enumerate(cases):
             assert self._handler_for({"update_id": n, **update}, monkeypatch) == want, update
 
+    def test_every_command_is_named_in_help_and_in_the_readme(self):
+        from pathlib import Path
+
+        from bot.bot import ABOUT_TEXT, START_TEXT, UNKNOWN_COMMAND_TEXT, command_reply
+
+        commands = ["/pending", "/cancel", "/move", "/todo", "/todos", "/done", "/timezone", "/about"]
+        readme = Path(__file__).parent.parent.joinpath("README.md").read_text(encoding="utf-8")
+        for command in commands:
+            assert command in START_TEXT, command
+            assert f"`{command}" in readme, command
+            assert command_reply(command) != UNKNOWN_COMMAND_TEXT, command   # and the bot really knows it
+        assert "`/help`" in readme and "/help" in ABOUT_TEXT
+
     def test_command_answers(self):
         from bot.bot import ABOUT_TEXT, START_TEXT, UNKNOWN_COMMAND_TEXT, command_reply
 
