@@ -1162,3 +1162,115 @@ class TestSecondTryForAFailedAnswer:
         ):
             resp = _post_update(client, TestButtons._tap("snooze:1798333200"))
         assert resp.status_code == 200
+
+
+class TestTodos:
+    STORED = [("buy a notebook", "raw 1"), ("call the bank", "raw 2")]
+
+    def _send(self, client, text, stored=None, removed=True, add_error=None):
+        update = _update(text)
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.list_todos", new_callable=AsyncMock, return_value=self.STORED if stored is None else stored),
+            patch("api.index.reminders.add_todos", new_callable=AsyncMock, side_effect=add_error) as add,
+            patch("api.index.reminders.remove_todo", new_callable=AsyncMock, return_value=removed) as remove,
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store,
+        ):
+            resp = _post_update(client, update)
+        assert resp.status_code == 200
+        store.assert_not_awaited()          # a to-do is never a reminder
+        send.assert_awaited_once()
+        return send.await_args.args[-1], add, remove
+
+    def test_todo_adds_to_this_chats_list(self, client):
+        reply, add, _ = self._send(client, "/todo buy pens")
+        assert reply.startswith("📝 To-do 3: buy pens")
+        chat_id, texts, message_id, sent_at = add.await_args.args
+        assert (chat_id, texts, message_id) == (999, ["buy pens"], 1)
+
+    def test_todo_with_several_lines_adds_each(self, client):
+        reply, add, _ = self._send(client, "/todo buy pens\nbuy paper; buy ink", stored=[])
+        assert add.await_args.args[1] == ["buy pens", "buy paper", "buy ink"]
+        assert reply.splitlines()[0] == "📝 3 to-dos added:"
+
+    def test_todos_and_todo_alone_show_the_list_and_add_nothing(self, client):
+        for text in ["/todos", "/todo"]:
+            reply, add, _ = self._send(client, text)
+            assert reply.splitlines()[:3] == ["Your to-dos (2):", "  1. buy a notebook", "  2. call the bank"]
+            add.assert_not_awaited()
+
+    def test_done_ticks_off_by_number_or_word(self, client):
+        for text in ["/done 2", "/done bank"]:
+            reply, _, remove = self._send(client, text)
+            remove.assert_awaited_once_with(999, "raw 2")
+            assert reply.splitlines()[:2] == ["✅ Done: call the bank", "1 to-do left."]
+
+    def test_done_with_a_wrong_number_or_no_number_ticks_off_nothing(self, client):
+        for text, start in [("/done", "Send /done"), ("/done 9", "There is no to-do 9."), ("/done all", "I tick off one at a time")]:
+            reply, _, remove = self._send(client, text)
+            assert reply.startswith(start)
+            remove.assert_not_awaited()
+
+    def test_done_on_one_that_was_just_ticked_off(self, client):
+        from bot.bot import ALREADY_DONE_TEXT
+
+        reply, _, _ = self._send(client, "/done 1", removed=False)
+        assert reply == ALREADY_DONE_TEXT
+
+    def test_the_list_cannot_be_read_or_saved_gets_an_answer(self, client):
+        import httpx
+
+        from bot.bot import TODOS_NOT_READ_TEXT
+
+        reply, _, _ = self._send(client, "/todo buy pens", add_error=httpx.ConnectTimeout("slow"))
+        assert reply == TODOS_NOT_READ_TEXT
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.list_todos", new_callable=AsyncMock, side_effect=RuntimeError("Redis error")),
+        ):
+            assert _post(client, "/todos").status_code == 200
+        send.assert_awaited_once_with(999, TODOS_NOT_READ_TEXT)
+
+    def test_to_dos_do_not_read_the_time_zone(self, client, own_zone):
+        self._send(client, "/todo buy pens")
+        self._send(client, "/todos")
+        self._send(client, "/done 1")
+        own_zone.assert_not_awaited()
+
+    def test_a_message_with_no_time_gets_the_hint_and_sets_nothing(self, client):
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store,
+            patch("api.index.reminders.add_todos", new_callable=AsyncMock) as add,
+        ):
+            _post(client, "buy a notebook")
+        store.assert_not_awaited()
+        add.assert_not_awaited()          # only a hint: the bot does not decide it is a to-do
+        assert send.await_args.args[-1].splitlines() == [
+            "❌ I didn't find a time in that. Write it like 'call mom at 5pm' or 'call mom 17:00'.",
+            "No time needed? Keep it as a to-do: /todo buy a notebook",
+        ]
+
+    def test_a_question_or_a_wrong_time_gets_no_to_do_hint(self, client):
+        for text in ["call mom at 5", "1354pm", "call mom yesterday at 5pm"]:
+            with patch("api.index.Bot.send_message", new_callable=AsyncMock) as send:
+                _post(client, text)
+            assert "/todo" not in send.await_args.args[-1], text
+
+    def test_a_failed_answer_after_a_to_do_was_saved_is_not_asked_again(self, client):
+        failure = TestSecondTryForAFailedAnswer._failure
+        update = TestSecondTryForAFailedAnswer._fresh("/todo buy pens")
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock, side_effect=[failure(), failure()]),
+            patch("api.index.reminders.list_todos", new_callable=AsyncMock, return_value=[]),
+            patch("api.index.reminders.add_todos", new_callable=AsyncMock) as add,
+        ):
+            resp = _post_update(client, update)
+        assert resp.status_code == 200
+        add.assert_awaited_once()
+        update = TestSecondTryForAFailedAnswer._fresh("/todos")
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock, side_effect=[failure(), failure()]),
+            patch("api.index.reminders.list_todos", new_callable=AsyncMock, return_value=[]),
+        ):
+            assert _post_update(client, update).status_code == 503     # nothing changed: may come again

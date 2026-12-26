@@ -98,7 +98,8 @@ START_TEXT = (
     "Repeat with 'every day', 'every Monday' or 'every 15th': 'take medicine every day at 8pm'.\n\n"
     "Several reminders in one message: put each on its own line.\n\n"
     "/pending shows your reminders (/pending dentist finds one), /cancel 2 removes number 2, "
-    "/move 2 to 6pm changes its time, "
+    "/move 2 to 6pm changes its time.\n"
+    "To-dos with no time: /todo buy a notebook, /todos shows them, /done 2 ticks one off.\n"
     "/timezone sets your time zone. /about for details."
 )
 
@@ -115,8 +116,8 @@ CANCEL_USAGE_TEXT = "Send /cancel and the number from /pending (/cancel 2), or a
 JUST_WENT_OFF_TEXT = "That reminder has just gone off, so there was nothing left to cancel."
 LIST_NOT_READ_TEXT = "I could not read your reminders just now. Please try again in a minute."
 ONLINE_ONLY_TEXT = (
-    "/pending, /cancel, /move and /timezone work in the online bot only. A local copy keeps no "
-    "reminders and uses the time zone in DEFAULT_TIMEZONE."
+    "/pending, /cancel, /move, /timezone, /todo, /todos and /done work in the online bot only. "
+    "A local copy keeps no reminders or to-dos and uses the time zone in DEFAULT_TIMEZONE."
 )
 SETTINGS_NOT_READ_TEXT = "I could not read your time zone just now. Please send it again in a minute."
 
@@ -290,9 +291,129 @@ def command_reply(text: str) -> str:
         return START_TEXT
     if command == "/about":
         return ABOUT_TEXT
-    if command in ("/pending", "/cancel", "/move", "/timezone"):
+    if command in ("/pending", "/cancel", "/move", "/timezone", "/todo", "/todos", "/done"):
         return ONLINE_ONLY_TEXT
     return UNKNOWN_COMMAND_TEXT
+
+
+# ---- to-dos: things to do with no time. Kept apart from reminders: nothing
+# goes off, they wait in a list until they are ticked off.
+MAX_TODOS = 100          # for one chat
+TODO_USAGE_TEXT = "Send /todo and what to do: /todo buy a notebook. /todos shows your list, /done 2 ticks off number 2."
+DONE_USAGE_TEXT = "Send /done and the number from /todos (/done 2), or a word of it (/done notebook)."
+NO_TODOS_TEXT = "Your to-do list is empty. Add one like this: /todo buy a notebook."
+ALREADY_DONE_TEXT = "That one was already ticked off."
+TODOS_NOT_READ_TEXT = "I could not read your to-do list just now. Please try again in a minute."
+
+
+def todo_texts(message_text: str) -> list[str]:
+    """The to-dos in a '/todo ...' message: what follows the command, one
+    for each line (";" works like a new line, as for reminders)."""
+    after = message_text.strip().split(None, 1)
+    if len(after) < 2:
+        return []
+    return [part.strip() for part in _LINE_SPLIT_RE.split(after[1]) if part.strip(_PUNCTUATION)]
+
+
+def todo_added_reply(new: list[str], count_before: int) -> tuple[list[str], str]:
+    """(the to-dos to store, the answer) for /todo. All of them or none:
+    if the list would pass MAX_TODOS, nothing is added."""
+    if not new:
+        return [], TODO_USAGE_TEXT
+    if len(new) > MAX_LINES:
+        return [], f"That is {len(new)} to-dos in one message. Please send at most {MAX_LINES} at a time."
+    if count_before + len(new) > MAX_TODOS:
+        return [], f"Your list has {count_before} to-dos and holds {MAX_TODOS}. Tick some off first: /todos."
+    first = count_before + 1
+    if len(new) == 1:
+        head = f"📝 To-do {first}: {new[0]}"
+    else:
+        head = "\n".join([f"📝 {len(new)} to-dos added:"] + [f"  {n}. {text}" for n, text in enumerate(new, start=first)])
+    return new, f"{head}\n/todos shows your list, /done {first} ticks off number {first}."
+
+
+def _find_texts(texts: list[str], query: str) -> list[int]:
+    """Indexes of the texts that have every word of the query at the START
+    of one of their words ("note" finds "buy a notebook", "all" does not
+    find "call")."""
+    wanted = [w for w in re.split(r"[^\w:]+", query.lower()) if w]
+    found = []
+    for i, text in enumerate(texts):
+        words = [w for w in re.split(r"[^\w:]+", text.lower()) if w]
+        if wanted and all(any(word.startswith(w) for word in words) for w in wanted):
+            found.append(i)
+    return found
+
+
+def _todo_lines(texts: list[str], indexes) -> list[str]:
+    return [f"  {i + 1}. {texts[i] if len(texts[i]) <= _LIST_TEXT_LENGTH else texts[i][:_LIST_TEXT_LENGTH].rstrip() + '...'}" for i in indexes]
+
+
+def todos_reply(texts: list[str], argument: str = "") -> str:
+    """The answer to /todos: the list, oldest first, ten on a page.
+    "/todos 2" is the second page; "/todos note" shows the ones with that word."""
+    if not texts:
+        return NO_TODOS_TEXT
+    argument = argument.strip()
+    if argument and not argument.isdigit():
+        found = _find_texts(texts, argument)
+        if not found:
+            return f"No to-do has '{argument[:60]}'. Send /todos to see all {len(texts)}."
+        lines = [f"Your to-dos with '{argument[:60]}' ({len(found)} of {len(texts)}):"] + _todo_lines(texts, found[:PENDING_PAGE])
+        if len(found) > PENDING_PAGE:
+            lines.append(f"...and {len(found) - PENDING_PAGE} more. Add a word to see fewer.")
+        return "\n".join(lines + ["", f"/done {found[0] + 1} ticks off number {found[0] + 1}."])
+    pages = (len(texts) + PENDING_PAGE - 1) // PENDING_PAGE
+    page = int(argument) if argument else 1
+    if not 1 <= page <= pages:
+        return f"There is no page {argument}. Your list has {pages} page{'s' if pages > 1 else ''}: send /todos."
+    first = (page - 1) * PENDING_PAGE
+    lines = [f"Your to-dos ({len(texts)}):"] + _todo_lines(texts, range(first, min(first + PENDING_PAGE, len(texts))))
+    lines += ["", f"/done {first + 1} ticks off number {first + 1}."]
+    if pages > 1:
+        more = f" Send /todos {page + 1} for the next page." if page < pages else ""
+        lines.append(f"Page {page} of {pages}.{more}")
+    return "\n".join(lines)
+
+
+def done_choice(texts: list[str], argument: str) -> tuple[int | None, str]:
+    """Which to-do '/done <argument>' means, counted from 0, or None and
+    the answer to send. A number from /todos, or words that fit exactly
+    one to-do; if they fit several, those are listed and nothing is ticked off."""
+    argument = argument.strip()
+    if not texts:
+        return None, NO_TODOS_TEXT
+    if not argument:
+        return None, DONE_USAGE_TEXT
+    if argument.isdigit():
+        if not 1 <= int(argument) <= len(texts):
+            some = "1 to-do" if len(texts) == 1 else f"{len(texts)} to-dos"
+            return None, f"There is no to-do {argument}. You have {some}: send /todos to see the numbers."
+        return int(argument) - 1, ""
+    if argument.lower() in ("all", "everything"):
+        return None, "I tick off one at a time, so nothing goes by mistake: /done 2."
+    found = _find_texts(texts, argument)
+    if not found:
+        return None, f"No to-do has '{argument[:60]}'. {DONE_USAGE_TEXT}"
+    if len(found) == 1:
+        return found[0], ""
+    lines = [f"{len(found)} to-dos have '{argument[:60]}'. Send /done with the number of one:"] + _todo_lines(texts, found[:PENDING_PAGE])
+    if len(found) > PENDING_PAGE:
+        lines.append(f"...and {len(found) - PENDING_PAGE} more.")
+    return None, "\n".join(lines)
+
+
+def done_reply(text: str, left: int) -> str:
+    """Says what was ticked off, so a wrong number is seen at once, and
+    gives the line that puts it back."""
+    still = "Your list is empty now." if left == 0 else ("1 to-do left." if left == 1 else f"{left} to-dos left.")
+    return f"✅ Done: {text}\n{still}\nTo put it back, send this:\n  /todo {text}"
+
+
+def todo_hint(text: str) -> str:
+    """Added to the answer for a message with no time in it: such a text
+    may be meant as a to-do. Only a hint; the bot does not decide that."""
+    return f"\nNo time needed? Keep it as a to-do: /todo {text.strip()[:200]}"
 
 
 def _list_lines(numbered: list[tuple], tz_name: str) -> list[str]:
