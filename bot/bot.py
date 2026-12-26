@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import traceback
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from difflib import get_close_matches
@@ -28,6 +29,54 @@ from chrono_engine.parser import parse_time
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
+
+# ---- no secret in any log line
+# httpx writes one INFO line for every request, with the full address. For
+# Telegram that address holds the bot token ("https://api.telegram.org/
+# bot<token>/sendMessage"), so the token stood in the log once for every
+# answer the bot sent. These two only speak from WARNING up now.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
+
+_SECRET_NAMES = (
+    "TELEGRAM_BOT_TOKEN", "WEBHOOK_SECRET_TOKEN", "CRON_SECRET", "UPSTASH_REDIS_REST_TOKEN", "KV_REST_API_TOKEN",
+)
+_BOT_TOKEN_SHAPE_RE = re.compile(r"\d{6,}:[A-Za-z0-9_-]{30,}")
+
+
+def hide_secrets(text: str) -> str:
+    """The text with every secret this bot knows taken out: the values of
+    its secret settings, and anything that looks like a Telegram bot token."""
+    for name in _SECRET_NAMES:
+        value = os.environ.get(name)
+        if value and len(value) >= 8:
+            text = text.replace(value, "(hidden)")
+    return _BOT_TOKEN_SHAPE_RE.sub("(hidden)", text)
+
+
+def _keep_secrets_out_of_logs() -> None:
+    """A second guard behind the two lines above: every log line of every
+    library, and the error text and traceback that go with it, pass through
+    hide_secrets() before anything is written."""
+    plain = logging.getLogRecordFactory()
+    if getattr(plain, "hides_secrets", False):
+        return  # already set (the module was loaded twice)
+
+    def safe(*args, **kwargs):
+        record = plain(*args, **kwargs)
+        try:
+            record.msg, record.args = hide_secrets(record.getMessage()), None
+            if record.exc_info and record.exc_info[0] is not None:
+                record.exc_text = hide_secrets("".join(traceback.format_exception(*record.exc_info)).rstrip("\n"))
+        except Exception as error:  # a log line must never stop the bot, or show what it could not check
+            record.msg, record.args, record.exc_info = f"(a log line was left out: {type(error).__name__})", None, None
+        return record
+
+    safe.hides_secrets = True
+    logging.setLogRecordFactory(safe)
+
+
+_keep_secrets_out_of_logs()
 
 ABOUT_TEXT = (
     "chronobot -- a Telegram bot that never guesses your time.\n\n"
