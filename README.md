@@ -242,6 +242,16 @@ curl "https://api.telegram.org/bot<TOKEN>/setWebhook" \
   -d "secret_token=<WEBHOOK_SECRET_TOKEN>"
 ```
 
+**After a new bot token, do step 5 again.** When you replace the token in
+BotFather (`/revoke`), Telegram forgets where the bot lives: the webhook
+address is empty again, and the bot gets no messages and answers nobody.
+Nothing shows an error. The order that works: new token in BotFather, the
+new token in Vercel's `TELEGRAM_BOT_TOKEN`, redeploy, then step 5 with the
+new token. To see what Telegram has stored, open
+`https://api.telegram.org/bot<TOKEN>/getWebhookInfo` in your own browser:
+`url` must be your address. Never paste a token into a chat or a file that
+is shared.
+
 ### Reminders
 
 A Vercel function forgets everything after each request, so reminders need
