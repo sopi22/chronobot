@@ -101,6 +101,12 @@ You can try it on Telegram: **@ChronoSopiBot**
   shows only the ones with those words, with their numbers. `/cancel
   dentist` works when exactly one reminder fits; if several fit, it lists
   them and cancels nothing.
+- To-dos with no time: `/todo buy a notebook` puts it on a list, `/todos`
+  shows the list, `/done 2` (or `/done notebook`) ticks one off and gives
+  the line that puts it back. Several lines after `/todo` are several
+  to-dos. Nothing goes off for a to-do. A chat can hold 100.
+- A message with no time in it is still not set as anything. The answer
+  says so and adds a hint: "No time needed? Keep it as a to-do: /todo ...".
 - The same reminder sent twice is kept twice. Before, two reminders with the
   same text and time were saved as one.
 - `/help` shows the same examples as `/start`. Any other command gets a
@@ -167,7 +173,7 @@ could still be 9 in the evening, but `0900` is always 24-hour time.
 | `bot/bot.py` | The Telegram bot for running on your own computer (long polling). |
 | `api/index.py` | The same bot as a small Flask function for Vercel (webhook). |
 | `reminders.py` | Saves reminders in Upstash Redis and sends them when they are due. |
-| `tests/` | 1526 tests with pytest. `tests/examples.txt` holds the example sentences, one per line, so I can add my own. |
+| `tests/` | 1558 tests with pytest. `tests/examples.txt` holds the example sentences, one per line, so I can add my own. |
 
 Made with Python 3.12, [python-telegram-bot](https://github.com/python-telegram-bot/python-telegram-bot) 21.6, Flask, httpx and tzdata.
 

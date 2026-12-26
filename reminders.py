@@ -53,6 +53,7 @@ _MAX_PER_CHECK = 200
 
 
 _ZONE_KEY = "chronobot:tz:{}"   # the time zone a chat chose with /timezone
+_TODO_KEY = "chronobot:t:{}"    # a chat's to-dos (no time), sorted by when they were added
 
 
 class RedisNotConfigured(RuntimeError):
@@ -210,6 +211,42 @@ async def list_reminders(chat_id: int, *, now_utc: datetime | None = None) -> li
             except (httpx.HTTPError, RuntimeError):
                 logger.exception("Could not tidy the list of chat_id=%s", chat_id)
     return waiting
+
+
+async def list_todos(chat_id: int) -> list[tuple[str, str]]:
+    """A chat's to-dos, oldest first: (text, the entry as stored). The
+    stored entry is what remove_todo() takes."""
+    url, token = _rest_config()
+    async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+        raw_members = await _redis_command(client, url, token, "ZRANGE", _TODO_KEY.format(chat_id), 0, -1) or []
+    todos = []
+    for raw in raw_members:
+        try:
+            todos.append((str(json.loads(raw)["t"]), raw))
+        except (ValueError, KeyError, TypeError):
+            logger.error("A to-do of chat_id=%s could not be read: %.200r", chat_id, raw)
+    return todos
+
+
+async def add_todos(chat_id: int, texts: list[str], message_id: int, sent_at: datetime) -> None:
+    """Store the to-dos of one message with one command. Each entry holds
+    the message it came from and its place in it, so the same message
+    handled twice (Telegram sends it again after an error) adds nothing
+    new, while the same text in two messages is two to-dos. They sort by
+    the time the message was sent, then by their place in it."""
+    url, token = _rest_config()
+    pairs: list[object] = []
+    for place, text in enumerate(texts):
+        pairs += [sent_at.timestamp() + place / 1000, json.dumps({"t": text, "m": message_id, "n": place})]
+    async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+        await _redis_command(client, url, token, "ZADD", _TODO_KEY.format(chat_id), *pairs)
+
+
+async def remove_todo(chat_id: int, raw: str) -> bool:
+    """Tick one to-do off. False if it was not there any more."""
+    url, token = _rest_config()
+    async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+        return bool(await _redis_command(client, url, token, "ZREM", _TODO_KEY.format(chat_id), raw))
 
 
 async def texts_at(chat_id: int, when_utc: datetime) -> list[str]:

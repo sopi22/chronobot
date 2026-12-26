@@ -167,8 +167,11 @@ class _MemoryRedis:
         name, key = args[0], args[1]
         members = self.sets.setdefault(key, {}) if name.startswith("Z") else None
         if name == "ZADD":
-            members[args[3]] = args[2]
-            return 1
+            new = 0
+            for score, member in zip(args[2::2], args[3::2]):   # one or several (score, member) pairs
+                new += member not in members
+                members[member] = score
+            return new
         if name == "ZREM":
             return 1 if members.pop(args[2], None) is not None else 0
         if name == "ZRANGE":
@@ -422,3 +425,59 @@ def test_texts_at_gives_only_this_chats_reminders_at_that_very_moment():
     assert sorted(_do(redis, reminders.texts_at(1, _at(5)))) == ["call dad", "finish project"]
     assert _do(redis, reminders.texts_at(1, _at(6))) == []
     assert [c[0] for c in redis.calls[-2:]] == ["ZRANGEBYSCORE", "ZRANGEBYSCORE"]  # one call each
+
+
+# ---- to-dos (no time)
+
+def _todo_texts(redis, chat_id):
+    return [text for text, _ in _do(redis, reminders.list_todos(chat_id))]
+
+
+def test_to_dos_are_kept_per_chat_in_the_order_they_were_sent():
+    redis = _MemoryRedis()
+    _do(redis, reminders.add_todos(1, ["buy a notebook", "buy pens"], 11, _at(5)))
+    _do(redis, reminders.add_todos(1, ["call the bank"], 12, _at(6)))
+    _do(redis, reminders.add_todos(2, ["someone else"], 13, _at(5)))
+    assert _todo_texts(redis, 1) == ["buy a notebook", "buy pens", "call the bank"]
+    assert _todo_texts(redis, 2) == ["someone else"]
+    assert _todo_texts(redis, 3) == []
+
+
+def test_several_to_dos_of_one_message_cost_one_command():
+    redis = _MemoryRedis()
+    _do(redis, reminders.add_todos(1, ["a", "b", "c"], 11, _at(5)))
+    assert [c[0] for c in redis.calls] == ["ZADD"]
+    assert redis.calls[0][1] == "chronobot:t:1"
+
+
+def test_the_same_message_handled_twice_adds_nothing_new_but_the_same_text_twice_is_two():
+    redis = _MemoryRedis()
+    _do(redis, reminders.add_todos(1, ["buy milk"], 11, _at(5)))
+    _do(redis, reminders.add_todos(1, ["buy milk"], 11, _at(5)))     # Telegram sent it again
+    assert _todo_texts(redis, 1) == ["buy milk"]
+    _do(redis, reminders.add_todos(1, ["buy milk"], 12, _at(6)))     # sent again by the user
+    assert _todo_texts(redis, 1) == ["buy milk", "buy milk"]
+
+
+def test_ticking_off_removes_that_one_only_and_only_once():
+    redis = _MemoryRedis()
+    _do(redis, reminders.add_todos(1, ["a", "b"], 11, _at(5)))
+    stored = _do(redis, reminders.list_todos(1))
+    assert _do(redis, reminders.remove_todo(1, stored[0][1])) is True
+    assert _do(redis, reminders.remove_todo(1, stored[0][1])) is False
+    assert _todo_texts(redis, 1) == ["b"]
+
+
+def test_to_dos_never_go_off_and_do_not_show_as_reminders():
+    redis = _MemoryRedis()
+    _do(redis, reminders.add_todos(1, ["buy milk"], 11, _at(5)))
+    assert _do(redis, reminders.pop_due_reminders(now_utc=datetime(2030, 1, 1, tzinfo=timezone.utc))) == []
+    redis.values["chronobot:moved"] = "1"
+    assert _listed(redis, 1) == []
+
+
+def test_one_to_do_that_cannot_be_read_does_not_hide_the_others():
+    redis = _MemoryRedis()
+    _do(redis, reminders.add_todos(1, ["fine"], 11, _at(5)))
+    redis.sets["chronobot:t:1"]["not json"] = _at(6).timestamp()
+    assert _todo_texts(redis, 1) == ["fine"]

@@ -910,6 +910,16 @@ class TestFindAndMove:
         plan = self._move(4, new_time)
         assert plan.kind == "refuse" and plan.fire_at_utc is None and part in plan.reply
 
+    @pytest.mark.parametrize("new_time", ["9am", "to 0930", "today 9am"])
+    def test_a_move_to_a_time_that_has_passed_today_moves_nothing(self, new_time):
+        from bot.bot import move_request, plan_move
+
+        # Monday 10:00 now; the reminder is for today 18:00. 09:00 today is gone.
+        today_6pm = datetime(2026, 12, 14, 18, 0, tzinfo=ZoneInfo(TZ))
+        plan = plan_move(1, today_6pm, "call mom", None, move_request(f"1 {new_time}")[1], TZ, NOW)
+        assert (plan.kind, plan.fire_at_utc) == ("refuse", None)
+        assert plan.reply == "❌ That time has already passed. Send a later date or time."
+
     def test_a_repeating_reminder_can_change_its_clock_time_only(self):
         plan = self._move(3, "9pm")
         assert (plan.kind, plan.repeat, _local(plan)) == ("set", ("d", 21, 0, TZ), "2026-12-14 21:00")
@@ -926,6 +936,128 @@ class TestFindAndMove:
         plan = self._move(3, "9")
         assert plan.reply.splitlines()[1:] == ["  • /move 3 at 0900", "  • /move 3 at 2100"]
         assert self._move(3, "at 2100").repeat == ("d", 21, 0, TZ)
+
+
+class TestTodos:
+    LIST = ["buy a notebook", "call the bank", "notebook for Dad"]
+
+    def test_the_to_dos_of_a_message_one_for_each_line(self):
+        from bot.bot import todo_texts
+
+        assert todo_texts("/todo buy a notebook") == ["buy a notebook"]
+        assert todo_texts("/todo buy a notebook\ncall the bank; buy pens\n\n") == ["buy a notebook", "call the bank", "buy pens"]
+        assert todo_texts("/TODO@ChronoSopiBot   buy milk  ") == ["buy milk"]
+        for nothing in ["/todo", "/todo   ", "/todo ;;", "/todo ...", ""]:
+            assert todo_texts(nothing) == []
+
+    def test_adding_one_names_its_number(self):
+        from bot.bot import todo_added_reply
+
+        new, reply = todo_added_reply(["buy a notebook"], 2)
+        assert new == ["buy a notebook"]
+        assert reply.splitlines() == [
+            "📝 To-do 3: buy a notebook",
+            "/todos shows your list, /done 3 ticks off number 3.",
+        ]
+
+    def test_adding_several_lists_them_with_their_numbers(self):
+        from bot.bot import todo_added_reply
+
+        new, reply = todo_added_reply(["a", "b"], 0)
+        assert new == ["a", "b"]
+        assert reply.splitlines()[:3] == ["📝 2 to-dos added:", "  1. a", "  2. b"]
+
+    def test_nothing_to_add_too_many_at_once_or_a_full_list_adds_nothing(self):
+        from bot.bot import MAX_TODOS, TODO_USAGE_TEXT, todo_added_reply
+
+        assert todo_added_reply([], 0) == ([], TODO_USAGE_TEXT)
+        new, reply = todo_added_reply(["x"] * 11, 0)
+        assert new == [] and reply.startswith("That is 11 to-dos in one message.")
+        new, reply = todo_added_reply(["x"], MAX_TODOS)
+        assert new == [] and reply == "Your list has 100 to-dos and holds 100. Tick some off first: /todos."
+        new, reply = todo_added_reply(["x", "y"], MAX_TODOS - 1)   # all or none
+        assert new == []
+        assert todo_added_reply(["x"], MAX_TODOS - 1)[0] == ["x"]
+
+    def test_the_list(self):
+        from bot.bot import NO_TODOS_TEXT, todos_reply
+
+        assert todos_reply([]) == NO_TODOS_TEXT
+        assert todos_reply(self.LIST).splitlines() == [
+            "Your to-dos (3):",
+            "  1. buy a notebook",
+            "  2. call the bank",
+            "  3. notebook for Dad",
+            "",
+            "/done 1 ticks off number 1.",
+        ]
+
+    def test_ten_on_a_page_and_a_page_fits_in_one_telegram_message(self):
+        from bot.bot import todos_reply
+
+        many = [f"task {n}" for n in range(1, 24)]
+        assert todos_reply(many).splitlines()[-1] == "Page 1 of 3. Send /todos 2 for the next page."
+        last = todos_reply(many, "3")
+        assert "  21. task 21" in last and "task 20" not in last and last.splitlines()[-1] == "Page 3 of 3."
+        assert todos_reply(many, "9").startswith("There is no page 9.")
+        assert len(todos_reply(["x" * 500] * 10)) < 4096
+
+    def test_finding_by_a_word(self):
+        from bot.bot import todos_reply
+
+        assert todos_reply(self.LIST, "notebook").splitlines() == [
+            "Your to-dos with 'notebook' (2 of 3):",
+            "  1. buy a notebook",
+            "  3. notebook for Dad",
+            "",
+            "/done 1 ticks off number 1.",
+        ]
+        assert todos_reply(self.LIST, "all") == "No to-do has 'all'. Send /todos to see all 3."
+
+    def test_done_by_number_or_by_a_word_that_fits_one(self):
+        from bot.bot import DONE_USAGE_TEXT, NO_TODOS_TEXT, done_choice
+
+        assert done_choice(self.LIST, "2") == (1, "")
+        assert done_choice(self.LIST, "bank") == (1, "")
+        assert done_choice(self.LIST, "dad notebook") == (2, "")
+        assert done_choice(self.LIST, "") == (None, DONE_USAGE_TEXT)
+        assert done_choice([], "1") == (None, NO_TODOS_TEXT)
+        for argument in ["0", "4", "99999999999999999999"]:
+            index, reply = done_choice(self.LIST, argument)
+            assert index is None and reply.startswith(f"There is no to-do {argument}. You have 3 to-dos:")
+        index, reply = done_choice(self.LIST, "notebook")
+        assert index is None
+        assert reply.splitlines() == [
+            "2 to-dos have 'notebook'. Send /done with the number of one:",
+            "  1. buy a notebook",
+            "  3. notebook for Dad",
+        ]
+        index, reply = done_choice(self.LIST, "all")
+        assert index is None and reply.startswith("I tick off one at a time")
+        index, reply = done_choice(self.LIST, "zzz")
+        assert index is None and reply.startswith("No to-do has 'zzz'.")
+
+    def test_done_says_what_it_ticked_off_and_the_line_puts_it_back(self):
+        from bot.bot import done_reply, todo_texts
+
+        reply = done_reply("buy a notebook", 2)
+        assert reply.splitlines() == ["✅ Done: buy a notebook", "2 to-dos left.", "To put it back, send this:", "  /todo buy a notebook"]
+        assert todo_texts(reply.splitlines()[-1].strip()) == ["buy a notebook"]
+        assert "1 to-do left." in done_reply("x", 1)
+        assert "Your list is empty now." in done_reply("x", 0)
+
+    def test_the_local_bot_says_to_dos_are_online_only(self):
+        from bot.bot import ONLINE_ONLY_TEXT, command_reply
+
+        for text in ["/todo buy milk", "/todos", "/done 1"]:
+            assert command_reply(text) == ONLINE_ONLY_TEXT
+
+    def test_a_message_with_no_time_is_marked_so_the_bot_can_offer_a_to_do(self):
+        assert "no time" in plan_reminder("buy a notebook", TZ, NOW).reasons
+        assert "no time" in plan_reminder("groceries", TZ, NOW).reasons
+        assert "no time" not in plan_reminder("1354pm", TZ, NOW).reasons          # a time written wrongly
+        assert "no time" not in plan_reminder("call mom at 5", TZ, NOW).reasons    # a question
+        assert plan_reminder("buy a notebook", TZ, NOW).fire_at_utc is None        # and it is NOT set as anything
 
 
 class TestEveryMessageGetsAnAnswer:

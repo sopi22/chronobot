@@ -46,6 +46,9 @@ I counted the calls in the code:
 | `/cancel 2` | 1 | 5 (the 3 of `/pending`, then `ZREM` from both lists) | 1 |
 | `/pending dentist` (find by a word) | 1 | 3 (the same as `/pending`; the words are matched in the bot, not in storage) | 1 |
 | `/move 2 to 6pm` | 1 | 7 (the 3 of `/pending`, `ZADD` at the new time into both lists, `ZREM` at the old time from both) | 1 |
+| `/todo buy a notebook` (also with several lines) | 1 | 2 (`ZRANGE` the chat's to-do list to count it, one `ZADD` for all the lines) | 1 |
+| `/todos` | 1 | 1 (`ZRANGE`) | 1 |
+| `/done 2` | 1 | 2 (`ZRANGE`, `ZREM`) | 1 |
 | `/timezone Oslo` | 1 | 2 (`GET` the old zone, `SET` the new one) | 1 |
 | A tap on Done | 1 | 0 | 0 (the reminder message is rewritten) |
 | A tap on Snooze or Tomorrow | 1 | 3 (`GET` the time zone, `ZADD` into both lists) | 0 |
@@ -80,6 +83,14 @@ Measured again after `/move` and finding by a word (26 December 2026): they
 add nothing to a normal reminder. A move costs 7 commands when it is used.
 If every user moved 5 reminders a month, that is 35 more commands each:
 (500,000 - 43,200) / 455 = about 1,000 users.
+
+Measured again after to-dos with no time (26 December 2026): they add
+nothing to a reminder or to a normal message. The to-do commands do not read
+the chat's time zone, so they cost 1 or 2 commands each. If every user also
+added 20 to-dos a month, ticked them off and looked at the list 10 times,
+that is 20 x 2 + 20 x 2 + 10 = 90 more commands each:
+(500,000 - 43,200) / 510 = about 900 users. A chat can hold 100 to-dos, so
+one chat cannot fill the storage.
 
 So the free setup carries roughly **900 to 1,100 active users**, and
 Upstash's commands run out first. Light users cost much less. Vercel's Active

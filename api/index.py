@@ -31,6 +31,7 @@ from telegram.request import HTTPXRequest
 
 import reminders
 from bot.bot import (
+    ALREADY_DONE_TEXT,
     BUTTON_NOT_SAVED_TEXT,
     BUTTON_TOO_OLD_TEXT,
     BUTTONS,
@@ -42,19 +43,27 @@ from bot.bot import (
     REMINDER_PREFIX,
     SETTINGS_NOT_READ_TEXT,
     TEXT_ONLY_TEXT,
+    TODOS_NOT_READ_TEXT,
     also_at_that_time,
     button_data,
     button_outcome,
     cancel_choice,
     cancelled_reply,
     command_reply,
+    done_choice,
+    done_reply,
     move_request,
     pending_reply,
     plan_message,
     plan_move,
+    plan_reminder,
     read_button,
     split_command,
     timezone_reply,
+    todo_added_reply,
+    todo_hint,
+    todo_texts,
+    todos_reply,
 )
 
 logger = logging.getLogger(__name__)
@@ -260,6 +269,32 @@ async def _move(waiting: list, shown: list[tuple], argument: str, tz_name: str) 
     if not await reminders.cancel_reminder(chosen):
         return plan.reply + "\n(It had just gone off at the old time. It is set again for the new one.)", True
     return plan.reply, True
+
+
+async def _todos(chat_id: int, message, command: str) -> tuple[str, bool]:
+    """(the answer to /todo, /todos or /done, True if the list changed).
+    /done takes the place in the list right now, so the answer always
+    names what was ticked off and how to put it back."""
+    argument = split_command(message.text)[1]
+    try:
+        stored = await reminders.list_todos(chat_id)
+        texts = [text for text, _ in stored]
+        if command == "/todos" or (command == "/todo" and not argument):
+            return todos_reply(texts, argument), False
+        if command == "/todo":
+            new, answer = todo_added_reply(todo_texts(message.text), len(texts))
+            if new:
+                await reminders.add_todos(chat_id, new, message.message_id, message.date)
+            return answer, bool(new)
+        index, answer = done_choice(texts, argument)
+        if index is None:
+            return answer, False
+        if await reminders.remove_todo(chat_id, stored[index][1]):
+            return done_reply(texts[index], len(texts) - 1), True
+        return ALREADY_DONE_TEXT, False
+    except (httpx.HTTPError, RuntimeError):
+        logger.exception("Could not read or change the to-dos of chat_id=%s", chat_id)
+        return TODOS_NOT_READ_TEXT, False
 
 
 async def _own_zone(chat_id: int) -> str | None:
@@ -468,6 +503,9 @@ async def _answer_to(update: Update) -> tuple[int, str, bool] | None:
             return chat_id, TEXT_ONLY_TEXT, False
         return None
     command = split_command(text)[0] if text.startswith("/") else ""
+    if command in ("/todo", "/todos", "/done"):
+        # To-dos have no time, so the chat's time zone is not read for them.
+        return (chat_id, *await _todos(chat_id, message, command))
     if command and command not in ("/pending", "/cancel", "/move", "/timezone"):
         return chat_id, command_reply(text), False
     # Everything from here on shows or reads a clock time, so it needs the
@@ -485,7 +523,10 @@ async def _answer_to(update: Update) -> tuple[int, str, bool] | None:
     if command:
         return (chat_id, *await _pending_or_cancel(chat_id, text, tz_name))
 
-    plans, reply = plan_message(text, tz_name, datetime.now(timezone.utc))
+    now = datetime.now(timezone.utc)
+    plans, reply = plan_message(text, tz_name, now)
+    if not plans and "no time" in plan_reminder(text, tz_name, now).reasons:
+        reply += todo_hint(text)   # a one-line text with no time in it may be meant as a to-do
     if plans:
         note = await _already_there(chat_id, plans)
         saved = []
