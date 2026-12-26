@@ -116,14 +116,16 @@ def _webhook():
     bot = Bot(os.environ["TELEGRAM_BOT_TOKEN"])
     update = Update.de_json(request.get_json(force=True), bot)
     try:
-        asyncio.run(_handle(update, bot))
+        taken = asyncio.run(_handle(update, bot))
     except TelegramError:
-        # The answer could not be sent. Still tell Telegram the message was
-        # taken (200): on an error it sends the same message again, and a
-        # reminder already saved for "in 10 minutes" would be saved a second
-        # time, ten minutes after the resend.
+        # Something else to Telegram failed (a button tap). Tell Telegram the
+        # update was taken (200): on an error it sends the same update again,
+        # and what it did would be done a second time.
         logger.exception("Could not answer update_id=%s", update.update_id if update else None)
-    return "", 200
+        taken = True
+    # 503: the answer did not leave and nothing was saved, so Telegram is
+    # asked to send the message again (see _handle).
+    return ("", 200) if taken else ("", 503)
 
 
 def _check_reminders():
@@ -231,23 +233,23 @@ def _repeat_fields(plan) -> dict:
     return {"repeat": rule, "clock": f"{hour:02d}:{minute:02d}", "zone": zone}
 
 
-async def _move(waiting: list, shown: list[tuple], argument: str, tz_name: str) -> str:
-    """The answer to /move. The reminder is saved at its new time first and
-    only then taken out at the old one, so a fault in between leaves it
-    there twice, never gone."""
+async def _move(waiting: list, shown: list[tuple], argument: str, tz_name: str) -> tuple[str, bool]:
+    """(the answer to /move, True if the reminder was moved). The reminder
+    is saved at its new time first and only then taken out at the old one,
+    so a fault in between leaves it there twice, never gone."""
     number, new_time = move_request(argument)
     if not number.isdigit():
-        return MOVE_USAGE_TEXT if waiting else NO_REMINDERS_TEXT
+        return (MOVE_USAGE_TEXT if waiting else NO_REMINDERS_TEXT), False
     index, answer = cancel_choice(shown, tz_name, number)
     if index is None:
-        return answer
+        return answer, False
     chosen = waiting[index]
     repeat = (chosen.repeat, chosen.clock, chosen.zone) if chosen.repeat else None
     plan = plan_move(
         index + 1, chosen.fire_at_utc, chosen.description, repeat, new_time, tz_name, datetime.now(timezone.utc)
     )
     if plan.kind != "set":
-        return plan.reply
+        return plan.reply, False
     await reminders.store_reminder(reminders.Reminder(
         chat_id=chosen.chat_id,
         description=chosen.description,
@@ -256,8 +258,8 @@ async def _move(waiting: list, shown: list[tuple], argument: str, tz_name: str) 
         **_repeat_fields(plan),
     ))
     if not await reminders.cancel_reminder(chosen):
-        return plan.reply + "\n(It had just gone off at the old time. It is set again for the new one.)"
-    return plan.reply
+        return plan.reply + "\n(It had just gone off at the old time. It is set again for the new one.)", True
+    return plan.reply, True
 
 
 async def _own_zone(chat_id: int) -> str | None:
@@ -274,20 +276,22 @@ async def _own_zone(chat_id: int) -> str | None:
     return zone
 
 
-async def _timezone(chat_id: int, text: str, current: str, own: bool) -> str:
+async def _timezone(chat_id: int, text: str, current: str, own: bool) -> tuple[str, bool]:
+    """(the answer, True if a zone was saved)."""
     zone, answer = timezone_reply(split_command(text)[1], current, own, datetime.now(timezone.utc))
     if zone is None:
-        return answer
+        return answer, False
     try:
         await reminders.set_zone(chat_id, zone)
     except (httpx.HTTPError, RuntimeError):
         logger.exception("Could not save the time zone of chat_id=%s", chat_id)
-        return "I could not save your time zone just now. Please send it again in a minute."
-    return answer
+        return "I could not save your time zone just now. Please send it again in a minute.", False
+    return answer, True
 
 
-async def _pending_or_cancel(chat_id: int, text: str, tz_name: str) -> str:
-    """The answer to /pending or /cancel. Both read the chat's own list.
+async def _pending_or_cancel(chat_id: int, text: str, tz_name: str) -> tuple[str, bool]:
+    """(the answer to /pending, /cancel or /move, True if a reminder was
+    taken out or moved). All three read the chat's own list.
     The number in /cancel is the place in that list right now. If a
     reminder went off since /pending was sent, the numbers have moved, so
     the answer always names what was cancelled and how to set it again."""
@@ -295,21 +299,21 @@ async def _pending_or_cancel(chat_id: int, text: str, tz_name: str) -> str:
     try:
         waiting = await reminders.list_reminders(chat_id)
         if command == "/pending":
-            return pending_reply([(r.fire_at_utc, r.description, r.repeat) for r in waiting], tz_name, argument)
+            return pending_reply([(r.fire_at_utc, r.description, r.repeat) for r in waiting], tz_name, argument), False
         shown = [(r.fire_at_utc, r.description, r.repeat) for r in waiting]
         if command == "/move":
             return await _move(waiting, shown, argument, tz_name)
         index, answer = cancel_choice(shown, tz_name, argument)
         if index is None:
-            return answer
+            return answer, False
         chosen = waiting[index]
         if await reminders.cancel_reminder(chosen):
             repeat = (chosen.repeat, chosen.clock, chosen.zone) if chosen.repeat else None
-            return cancelled_reply(chosen.fire_at_utc, chosen.description, tz_name, repeat)
-        return JUST_WENT_OFF_TEXT
+            return cancelled_reply(chosen.fire_at_utc, chosen.description, tz_name, repeat), True
+        return JUST_WENT_OFF_TEXT, False
     except (httpx.HTTPError, RuntimeError):
         logger.exception("Could not read or change the reminders of chat_id=%s", chat_id)
-        return LIST_NOT_READ_TEXT
+        return LIST_NOT_READ_TEXT, False
 
 
 async def _button(query: CallbackQuery, bot: Bot) -> None:
@@ -355,18 +359,104 @@ async def _button(query: CallbackQuery, bot: Bot) -> None:
     await tell()
 
 
-async def _handle(update: Update, bot: Bot) -> None:
+# A failed answer is tried once more after this pause.
+_RETRY_PAUSE_SECONDS = 1.0
+# If Telegram says "too many requests, wait N seconds", the second try waits
+# that long, but only up to this. A longer wait would not fit in the
+# function's time (vercel.json gives it 30 seconds).
+_LONGEST_WAIT_SECONDS = 3.0
+# Telegram is asked to send a message again only while the message is this
+# young. So a message whose answer can never be sent stops coming back.
+_ASK_AGAIN_FOR = timedelta(minutes=10)
+# Failures where the request never reached Telegram, so the answer cannot
+# have arrived. (The library turns each into TimedOut or NetworkError and
+# keeps the first error as its cause.)
+_NEVER_LEFT = (httpx.ConnectTimeout, httpx.ConnectError, httpx.PoolTimeout)
+
+
+async def _send_answer(bot: Bot, chat_id: int, text: str, update_id: int) -> str:
+    """Send one answer, with a second try. Returns
+      "sent"       it went out;
+      "refused"    the bot is blocked or the chat is gone: trying again cannot help;
+      "not sent"   both tries failed and neither reached Telegram, so the
+                   user certainly has no answer;
+      "maybe sent" both tries failed, but one may have arrived (a time out
+                   while waiting for Telegram's reply).
+
+    After a time out while waiting for the reply the first answer may have
+    arrived, and the second try can then show it twice. That is accepted:
+    an answer twice is better than none, and no reminder is saved twice by
+    it. The log lines name the kind of error only: no token, no secret and
+    no message text."""
+    maybe_arrived = False
+    for attempt in (1, 2):
+        pause = _RETRY_PAUSE_SECONDS
+        try:
+            await bot.send_message(chat_id, text)
+            return "sent"
+        except (Forbidden, BadRequest) as error:
+            logger.warning("Answer to update_id=%s refused by Telegram (%s)", update_id, type(error).__name__)
+            return "refused"
+        except RetryAfter as error:
+            why = "RetryAfter"
+            wait = error.retry_after
+            wait = wait.total_seconds() if isinstance(wait, timedelta) else float(wait)
+            if wait > _LONGEST_WAIT_SECONDS:
+                logger.warning("Answer to update_id=%s not sent: Telegram asks to wait %.0f s", update_id, wait)
+                break
+            pause = wait
+        except TelegramError as error:
+            why = f"{type(error).__name__} after {type(error.__cause__).__name__}"
+            if not isinstance(error.__cause__, _NEVER_LEFT):
+                maybe_arrived = True
+        if attempt == 1:
+            logger.warning("Answer to update_id=%s not sent (%s), trying once more", update_id, why)
+            await asyncio.sleep(pause)
+        else:
+            logger.error("Answer to update_id=%s not sent on the second try (%s)", update_id, why)
+    return "maybe sent" if maybe_arrived else "not sent"
+
+
+async def _handle(update: Update, bot: Bot) -> bool:
+    """Handle one update. Returns False if Telegram should send it again.
+
+    That is asked only when all of this is true: the answer certainly did
+    not reach the user ("not sent"), nothing was saved or changed for this
+    message (so doing it again cannot do anything twice), and the message
+    is younger than _ASK_AGAIN_FOR. A button tap is never asked again."""
     if update.callback_query is not None:
         await _button(update.callback_query, bot)
-        return
+        return True
+    answer = await _answer_to(update)
+    if answer is None:
+        return True
+    chat_id, text, changed = answer
+    outcome = await _send_answer(bot, chat_id, text, update.update_id)
+    if outcome != "not sent":
+        return True
+    message = update.message or update.edited_message
+    age = datetime.now(timezone.utc) - message.date
+    if changed:
+        logger.error("update_id=%s: something was saved, so the message is not asked again; the user has no answer", update.update_id)
+        return True
+    if age > _ASK_AGAIN_FOR:
+        logger.error("update_id=%s: the message is %s old, given up", update.update_id, age)
+        return True
+    logger.warning("update_id=%s: nothing was saved, asking Telegram to send the message again", update.update_id)
+    return False
+
+
+async def _answer_to(update: Update) -> tuple[int, str, bool] | None:
+    """What to answer one message with: (chat, text, True if something was
+    saved or changed for it), or None for an update that gets no answer."""
     message = update.message
     if message is None:
         # An edited message is answered in a private chat; every other kind
         # of update (a channel post, a member joining) is not for the bot.
         edited = update.edited_message
         if edited is not None and edited.chat.type == "private":
-            await bot.send_message(edited.chat_id, EDITED_TEXT)
-        return
+            return edited.chat_id, EDITED_TEXT, False
+        return None
     text = message.text
     chat_id = message.chat_id
     default_tz = os.environ.get("DEFAULT_TIMEZONE", "UTC")
@@ -375,12 +465,11 @@ async def _handle(update: Update, bot: Bot) -> None:
         # A photo, voice message, sticker and the like. Answered only in a
         # private chat, so the bot does not talk into a group about every picture.
         if message.chat.type == "private":
-            await bot.send_message(chat_id, TEXT_ONLY_TEXT)
-        return
+            return chat_id, TEXT_ONLY_TEXT, False
+        return None
     command = split_command(text)[0] if text.startswith("/") else ""
     if command and command not in ("/pending", "/cancel", "/move", "/timezone"):
-        await bot.send_message(chat_id, command_reply(text))
-        return
+        return chat_id, command_reply(text), False
     # Everything from here on shows or reads a clock time, so it needs the
     # chat's own time zone. If that cannot be read, the bot does not carry
     # on with the default one: a reminder at the wrong hour is worse than
@@ -389,15 +478,12 @@ async def _handle(update: Update, bot: Bot) -> None:
         own_zone = await _own_zone(chat_id)
     except (httpx.HTTPError, RuntimeError):
         logger.exception("Could not read the time zone of chat_id=%s", chat_id)
-        await bot.send_message(chat_id, SETTINGS_NOT_READ_TEXT)
-        return
+        return chat_id, SETTINGS_NOT_READ_TEXT, False
     tz_name = own_zone or default_tz
     if command == "/timezone":
-        await bot.send_message(chat_id, await _timezone(chat_id, text, tz_name, own_zone is not None))
-        return
+        return (chat_id, *await _timezone(chat_id, text, tz_name, own_zone is not None))
     if command:
-        await bot.send_message(chat_id, await _pending_or_cancel(chat_id, text, tz_name))
-        return
+        return (chat_id, *await _pending_or_cancel(chat_id, text, tz_name))
 
     plans, reply = plan_message(text, tz_name, datetime.now(timezone.utc))
     if plans:
@@ -419,9 +505,8 @@ async def _handle(update: Update, bot: Bot) -> None:
             # Storage is down or not set up. Say so: silence would leave the
             # user waiting for a reminder that was never saved.
             logger.exception("Could not save the reminder for chat_id=%s", chat_id)
-            await bot.send_message(chat_id, _not_saved(saved, [plan.description for plan in plans[len(saved):]]))
-            return
+            return chat_id, _not_saved(saved, [plan.description for plan in plans[len(saved):]]), bool(saved)
         if note:
             reply += "\n" + note
         reply += "\n\nI'll message you here the moment it's time."
-    await bot.send_message(chat_id, reply)
+    return chat_id, reply, bool(plans)

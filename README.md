@@ -109,6 +109,11 @@ You can try it on Telegram: **@ChronoSopiBot**
   again as a new message.
 - If the reminder could not be saved, it tells you, so you can send it
   again.
+- If the answer to your message cannot be sent (Telegram out of reach for a
+  moment), the bot tries once more a second later. If that fails too and
+  nothing was saved, it asks Telegram to deliver your message again, so you
+  still get an answer. If something was saved, it does not, so nothing is
+  ever saved twice.
 
 ## Example
 
@@ -162,7 +167,7 @@ could still be 9 in the evening, but `0900` is always 24-hour time.
 | `bot/bot.py` | The Telegram bot for running on your own computer (long polling). |
 | `api/index.py` | The same bot as a small Flask function for Vercel (webhook). |
 | `reminders.py` | Saves reminders in Upstash Redis and sends them when they are due. |
-| `tests/` | 1500 tests with pytest. `tests/examples.txt` holds the example sentences, one per line, so I can add my own. |
+| `tests/` | 1526 tests with pytest. `tests/examples.txt` holds the example sentences, one per line, so I can add my own. |
 
 Made with Python 3.12, [python-telegram-bot](https://github.com/python-telegram-bot/python-telegram-bot) 21.6, Flask, httpx and tzdata.
 
