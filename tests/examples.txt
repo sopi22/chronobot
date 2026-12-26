@@ -868,7 +868,15 @@ every day | ASK: time
 gym every monday at 9 | ASK: am/pm
 medicine every day at 8am and 8pm | ASK: two times
 study every day at 1354pm | REFUSE: bad time
+# "daily" as a plain word in the text of a repeating reminder is not a second repeat.
+test daily every day at 5:16am | 2026-12-15 05:16
+daily standup every day at 9am | 2026-12-15 09:00
+take daily vitamins every day at 8am | 2026-12-15 08:00
+vitamins daily every day at 8am | 2026-12-15 08:00
+read daily every monday at 11am | 2026-12-14 11:00
+every day at 8pm read the daily | 2026-12-14 20:00
 # One repeat, and not mixed with a date.
+daily at 8am every monday vitamins | ASK: two times
 gym every monday and thursday at 6pm | ASK: two times
 every monday at 9am in 3 days | ASK: two times
 gym every monday at 9am tomorrow | ASK: two times

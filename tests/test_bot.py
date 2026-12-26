@@ -617,6 +617,19 @@ class TestRepeating:
     def test_the_rules(self, text, rule):
         assert plan_reminder(text, TZ, NOW).repeat == rule
 
+    def test_daily_as_a_word_in_the_text_is_not_a_second_repeat(self):
+        # Found in the live test: cutting "every day" out left "test daily at
+        # 5:16am", where "daily" then counted as a repeat of its own.
+        plan = plan_reminder("test daily every day at 5:16am", TZ, NOW)
+        assert (plan.kind, plan.description, plan.repeat) == ("set", "test daily", ("d", 5, 16, TZ))
+        plan = plan_reminder("read daily every monday at 11am", TZ, NOW)
+        assert (plan.description, plan.repeat) == ("read daily", ("w0", 11, 0, TZ))
+
+    def test_two_real_repeats_are_still_asked_about(self):
+        for text in ["gym every monday and every thursday at 6pm", "daily at 8am every monday vitamins"]:
+            plan = plan_reminder(text, TZ, NOW)
+            assert (plan.kind, plan.reasons, plan.repeat) == ("ask", ("two times",), None)
+
     def test_a_reminder_that_does_not_repeat_carries_no_rule(self):
         assert plan_reminder("call every client at 5pm", TZ, NOW).repeat is None
         assert plan_reminder("daily standup at 9am", TZ, NOW).repeat is None
