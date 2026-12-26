@@ -79,14 +79,28 @@ def main(env_path: Path) -> int:
             return 1
         print(f"set: {name}")
 
+    # Read the four things back. A call that fails here has changed nothing:
+    # all four were set above. So it is said as what it is, "could not read
+    # it back", and not as "Telegram kept something else".
+    read = {}
+    for name, method in (
+        ("the list", "getMyCommands"), ("the description", "getMyDescription"),
+        ("the short description", "getMyShortDescription"), ("the menu button", "getChatMenuButton"),
+    ):
+        answer = call(token, method)
+        if not answer.get("ok"):
+            print(f"All four were set, but I could not read {name} back: {answer.get('description')}. Run this again to see them.")
+            return 1
+        read[method] = answer.get("result")
+
     print()
     print("What Telegram has now:")
-    listed = call(token, "getMyCommands").get("result") or []
+    listed = read["getMyCommands"] or []
     for row in listed:
         print(f"  /{row.get('command')}  {row.get('description')}")
-    description = (call(token, "getMyDescription").get("result") or {}).get("description", "")
-    short = (call(token, "getMyShortDescription").get("result") or {}).get("short_description", "")
-    button = (call(token, "getChatMenuButton").get("result") or {}).get("type", "")
+    description = (read["getMyDescription"] or {}).get("description", "")
+    short = (read["getMyShortDescription"] or {}).get("short_description", "")
+    button = (read["getChatMenuButton"] or {}).get("type", "")
     print(f"  description: {len(description)} letters, starts {description[:40]!r}")
     print(f"  short description: {short!r}")
     print(f"  menu button: {button}")
