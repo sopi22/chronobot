@@ -80,14 +80,15 @@ _keep_secrets_out_of_logs()
 
 ABOUT_TEXT = (
     "chronobot -- a Telegram bot that never guesses your time.\n\n"
-    "/help shows what I can read and every command.\n\n"
+    "/menu shows everything I can do. /help shows all the ways to write a time.\n\n"
     "Built by Jhoana Sophia Munar.\n"
     "License: MIT.\n"
     "Inspired by Etar (github.com/Etar-Group/Etar-Calendar) for UX ideas only -- "
     "no Etar code is used (Etar is GPL-3.0; this project is a fresh MIT codebase)."
 )
 
-START_TEXT = (
+HELP_TEXT = (
+    "/menu shows everything I can do.\n\n"
     "Tell me a time, e.g. '1pm', '13:54', 'half past two pm', 'quarter to five', 'noon'.\n\n"
     "Add a description before or after the time -- 'call mom at 154' or "
     "'154 call mom' both work.\n\n"
@@ -104,8 +105,96 @@ START_TEXT = (
     "/timezone sets your time zone. /about for details."
 )
 
-UNKNOWN_COMMAND_TEXT = "I do not know that command. Send /start to see what I can read."
+UNKNOWN_COMMAND_TEXT = "I do not know that command. Send /menu to see everything I can do."
 TEXT_ONLY_TEXT = "I can only read text. Type the time and what to remind you of, like 'call mom at 5pm'."
+# ---- the menu
+# The list Telegram shows when "/" is typed, in this order. scripts/set_menu.py
+# gives it to Telegram; the tests check that the bot answers every one of
+# them. A command picked from that list is sent at once with nothing after
+# it, so each one must answer well when it comes alone.
+COMMANDS = (
+    ("menu", "🌸 Everything I can do"),
+    ("pending", "⏰ See your reminders"),
+    ("move", "🎀 Change a reminder's time"),
+    ("cancel", "✖️ Remove a reminder"),
+    ("todo", "📝 Add a to-do with no time"),
+    ("todos", "📋 See your to-do list"),
+    ("done", "✅ Tick off a to-do"),
+    ("timezone", "🌍 See or set your time zone"),
+    ("help", "💬 How to write a time"),
+    ("about", "☕ Who made me"),
+)
+# Commands that read or change what is stored, so only the online bot
+# (api/index.py) can answer them. The first group needs the chat's time zone.
+LIST_COMMANDS = ("/pending", "/cancel", "/move", "/timezone")
+TODO_COMMANDS = ("/todo", "/todos", "/done")
+
+MENU_TEXT = (
+    "🌸 chronobot menu\n"
+    "\n"
+    "Everything I can do, in one place.\n"
+    "\n"
+    "⏰ Set a reminder\n"
+    "No command needed, just text me:\n"
+    "• call mom at 5pm\n"
+    "• dentist June 2, 2028 at 9am\n"
+    "• check the oven in 20 minutes\n"
+    "• vitamins every day at 8pm\n"
+    "For several at once, put each on its own line.\n"
+    "\n"
+    "🎀 See and change your reminders\n"
+    "/pending shows them all\n"
+    "/pending mom finds one by a word\n"
+    "/move 2 to 6pm changes the time\n"
+    "/cancel 2 removes one\n"
+    "\n"
+    "📝 To-dos with no time\n"
+    "/todo buy a notebook adds one\n"
+    "/todos shows your list\n"
+    "/done 2 ticks one off\n"
+    "\n"
+    "🌍 Settings and help\n"
+    "/timezone shows or sets your time zone\n"
+    "/help shows all the ways to write a time\n"
+    "/about tells you who made me\n"
+    "\n"
+    "If a time is unclear, I ask. I never guess ☕"
+)
+
+START_TEXT = (
+    "🌸 Hi, I'm chronobot!\n"
+    "\n"
+    "Text me what to remember and when, and I'll remind you on time.\n"
+    "\n"
+    "Try one:\n"
+    "• call mom at 5pm\n"
+    "• vitamins every day at 8pm\n"
+    "\n"
+    "No time? Keep it as a to-do:\n"
+    "/todo buy a notebook\n"
+    "\n"
+    "First, check your time zone: /timezone\n"
+    "See everything I can do: /menu\n"
+    "\n"
+    "If a time is unclear, I ask. I never guess ☕"
+)
+
+# Shown by Telegram in an empty chat, before Start is pressed, and on the bot's profile.
+BOT_DESCRIPTION = (
+    "🌸 Hi, I'm chronobot, a small reminder bot.\n"
+    "\n"
+    "Text me \"call mom at 5pm\" and I'll remind you on time.\n"
+    "\n"
+    "⏰ Reminders, once or repeating\n"
+    "📝 To-dos with no time\n"
+    "💬 If a time is unclear, I ask. I never guess.\n"
+    "\n"
+    "Press Start to begin ☕"
+)
+BOT_SHORT_DESCRIPTION = (
+    "🌸 A small reminder bot that asks instead of guessing. Text me \"call mom at 5pm\"."
+)
+
 EDITED_TEXT = "I do not read edited messages. Please send it again as a new message."
 
 
@@ -288,13 +377,26 @@ def command_reply(text: str) -> str:
     the stored reminders, so the online bot answers them itself
     (api/index.py) before it comes here."""
     command, _ = split_command(text)
-    if command in ("/start", "/help"):
+    if command == "/start":
         return START_TEXT
+    if command == "/menu":
+        return MENU_TEXT
+    if command == "/help":
+        return HELP_TEXT
     if command == "/about":
         return ABOUT_TEXT
-    if command in ("/pending", "/cancel", "/move", "/timezone", "/todo", "/todos", "/done"):
+    if command in LIST_COMMANDS + TODO_COMMANDS:
         return ONLINE_ONLY_TEXT
     return UNKNOWN_COMMAND_TEXT
+
+
+def alone_reply(command: str) -> str | None:
+    """The answer for a command that needs something after it and came
+    alone, as it does when it is picked from the "/" list: how to use it,
+    with an example. None for a command that works alone."""
+    return {
+        "/cancel": CANCEL_USAGE_TEXT, "/move": MOVE_USAGE_TEXT, "/todo": TODO_USAGE_TEXT, "/done": DONE_USAGE_TEXT,
+    }.get(command)
 
 
 # ---- to-dos: things to do with no time. Kept apart from reminders: nothing

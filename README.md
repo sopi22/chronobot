@@ -125,7 +125,9 @@ You can try it on Telegram: **@ChronoSopiBot**
 
 | Command | What it does |
 |---|---|
-| `/help` or `/start` | Shows what the bot can read, with examples, and every command |
+| `/menu` | Everything the bot can do, in one place, with examples |
+| `/start` | A short welcome. Telegram sends it when someone opens the bot the first time |
+| `/help` | All the ways to write a time |
 | `/pending` | Your waiting reminders, earliest first. `/pending 2` is the next page, `/pending dentist` finds the ones with that word |
 | `/cancel 2` | Removes reminder number 2. `/cancel dentist` works when exactly one fits |
 | `/move 2 to 6pm` | Changes a reminder. `/move 2 Friday` changes the date, `/move 2 tomorrow 9am` both |
@@ -189,7 +191,7 @@ could still be 9 in the evening, but `0900` is always 24-hour time.
 | `bot/bot.py` | The Telegram bot for running on your own computer (long polling). |
 | `api/index.py` | The same bot as a small Flask function for Vercel (webhook). |
 | `reminders.py` | Saves reminders in Upstash Redis and sends them when they are due. |
-| `tests/` | 1559 tests with pytest. `tests/examples.txt` holds the example sentences, one per line, so I can add my own. |
+| `tests/` | 1584 tests with pytest. `tests/examples.txt` holds the example sentences, one per line, so I can add my own. |
 
 Made with Python 3.12, [python-telegram-bot](https://github.com/python-telegram-bot/python-telegram-bot) 21.6, Flask, httpx and tzdata.
 
@@ -273,6 +275,22 @@ new token. To see what Telegram has stored, open
 `https://api.telegram.org/bot<TOKEN>/getWebhookInfo` in your own browser:
 `url` must be your address. Never paste a token into a chat or a file that
 is shared.
+
+### The "/" list and the description
+
+Telegram shows a list of the bot's commands when someone types `/`, a menu
+button beside the message field, and a short text in the empty chat before
+Start is pressed. Telegram only knows them if it is told. Run this once
+after the bot is online, and again after each change of the commands:
+
+```bash
+python scripts/set_menu.py
+```
+
+It reads the token from `.env`, sets the list, the description, the short
+description and the menu button, then reads them back and prints them. The
+list and the texts are in `bot/bot.py`. It never prints the token, and it
+does not touch the webhook. The live bot does not run it.
 
 ### Reminders
 

@@ -109,14 +109,37 @@ class TestCommands:
             _post(client, "/about")
             send.assert_awaited_once()
 
-    def test_help_answers_like_start(self, client):
-        from bot.bot import START_TEXT
+    def test_help_menu_and_start_each_have_their_own_text(self, client, own_zone):
+        from bot.bot import HELP_TEXT, MENU_TEXT, START_TEXT
 
-        for text in ("/help", "/help@ChronoSopiBot", "/HELP"):
+        for text, want in [
+            ("/help", HELP_TEXT), ("/help@ChronoSopiBot", HELP_TEXT), ("/HELP", HELP_TEXT),
+            ("/menu", MENU_TEXT), ("/menu@ChronoSopiBot", MENU_TEXT), ("/start", START_TEXT),
+        ]:
             with patch("api.index.Bot.send_message", new_callable=AsyncMock) as send:
                 resp = _post(client, text)
                 assert resp.status_code == 200
-                send.assert_awaited_once_with(999, START_TEXT)
+                send.assert_awaited_once_with(999, want)   # two arguments only: plain text, no Markdown or HTML mode
+        own_zone.assert_not_awaited()                      # and nothing is read from storage for them
+
+    @pytest.mark.parametrize("command", ["/cancel", "/move", "/todo", "/done"])
+    def test_a_command_picked_from_the_list_comes_alone_and_gets_its_example(self, client, own_zone, command):
+        from bot.bot import alone_reply
+
+        with (
+            patch("api.index.Bot.send_message", new_callable=AsyncMock) as send,
+            patch("api.index.reminders.list_reminders", new_callable=AsyncMock) as listed,
+            patch("api.index.reminders.list_todos", new_callable=AsyncMock) as todos,
+            patch("api.index.reminders.cancel_reminder", new_callable=AsyncMock) as cancel,
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store,
+            patch("api.index.reminders.add_todos", new_callable=AsyncMock) as add,
+            patch("api.index.reminders.remove_todo", new_callable=AsyncMock) as remove,
+        ):
+            for text in (command, f"{command}@ChronoSopiBot", f"{command}   "):
+                assert _post(client, text).status_code == 200
+        assert [call.args for call in send.await_args_list] == [(999, alone_reply(command))] * 3
+        for touched in (listed, todos, cancel, store, add, remove, own_zone):
+            touched.assert_not_awaited()                   # nothing is read or changed
 
     def test_unknown_command_gets_a_short_answer(self, client):
         from bot.bot import UNKNOWN_COMMAND_TEXT
@@ -575,7 +598,8 @@ class TestPendingAndCancel:
     def test_cancel_with_a_wrong_number_removes_nothing(self, client):
         from bot.bot import CANCEL_USAGE_TEXT
 
-        for text, want in [("/cancel", CANCEL_USAGE_TEXT), ("/cancel all", "I cancel one reminder at a time"), ("/cancel zzz", "No reminder has 'zzz'.")]:
+        assert CANCEL_USAGE_TEXT.startswith("Send /cancel")
+        for text, want in [("/cancel all", "I cancel one reminder at a time"), ("/cancel zzz", "No reminder has 'zzz'.")]:
             reply, cancel = self._send(client, text, self._stored("call mom"))
             assert reply.startswith(want)
             cancel.assert_not_awaited()
@@ -962,7 +986,7 @@ class TestFindAndMove:
     @pytest.mark.parametrize(
         "text, part",
         [
-            ("/move", "Send /move"), ("/move rent to 6pm", "Send /move"), ("/move 2", "Send /move"),
+            ("/move rent to 6pm", "Send /move"), ("/move 2", "Send /move"),
             ("/move 9 to 6pm", "There is no reminder 9"), ("/move 2 to 6", "/move 2 2027-06-03 at 1800"),
             ("/move 2 to yesterday", "❌"),
         ],
@@ -1213,11 +1237,10 @@ class TestTodos:
         assert add.await_args.args[1] == ["buy pens", "buy paper", "buy ink"]
         assert reply.splitlines()[0] == "📝 3 to-dos added:"
 
-    def test_todos_and_todo_alone_show_the_list_and_add_nothing(self, client):
-        for text in ["/todos", "/todo"]:
-            reply, add, _ = self._send(client, text)
-            assert reply.splitlines()[:3] == ["Your to-dos (2):", "  1. buy a notebook", "  2. call the bank"]
-            add.assert_not_awaited()
+    def test_todos_shows_the_list_and_adds_nothing(self, client):
+        reply, add, _ = self._send(client, "/todos")
+        assert reply.splitlines()[:3] == ["Your to-dos (2):", "  1. buy a notebook", "  2. call the bank"]
+        add.assert_not_awaited()
 
     def test_done_ticks_off_by_number_or_word(self, client):
         for text in ["/done 2", "/done bank"]:
@@ -1226,7 +1249,7 @@ class TestTodos:
             assert reply.splitlines()[:2] == ["✅ Done: call the bank", "1 to-do left."]
 
     def test_done_with_a_wrong_number_or_no_number_ticks_off_nothing(self, client):
-        for text, start in [("/done", "Send /done"), ("/done 9", "There is no to-do 9."), ("/done all", "I tick off one at a time")]:
+        for text, start in [("/done 9", "There is no to-do 9."), ("/done all", "I tick off one at a time")]:
             reply, _, remove = self._send(client, text)
             assert reply.startswith(start)
             remove.assert_not_awaited()

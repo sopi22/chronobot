@@ -1095,26 +1095,118 @@ class TestEveryMessageGetsAnAnswer:
         for n, (update, want) in enumerate(cases):
             assert self._handler_for({"update_id": n, **update}, monkeypatch) == want, update
 
-    def test_every_command_is_named_in_help_and_in_the_readme(self):
+    def test_every_command_is_named_in_menu_help_and_the_readme(self):
         from pathlib import Path
 
-        from bot.bot import ABOUT_TEXT, START_TEXT, UNKNOWN_COMMAND_TEXT, command_reply
+        from bot.bot import ABOUT_TEXT, HELP_TEXT, MENU_TEXT, UNKNOWN_COMMAND_TEXT, command_reply
 
         commands = ["/pending", "/cancel", "/move", "/todo", "/todos", "/done", "/timezone", "/about"]
         readme = Path(__file__).parent.parent.joinpath("README.md").read_text(encoding="utf-8")
-        for command in commands:
-            assert command in START_TEXT, command
+        for command in commands + ["/help"]:
+            assert command in MENU_TEXT, command
             assert f"`{command}" in readme, command
             assert command_reply(command) != UNKNOWN_COMMAND_TEXT, command   # and the bot really knows it
-        assert "`/help`" in readme and "/help" in ABOUT_TEXT
+        for command in commands:
+            assert command in HELP_TEXT, command
+        assert "`/menu`" in readme and "/menu" in ABOUT_TEXT and "/help" in ABOUT_TEXT
 
     def test_command_answers(self):
-        from bot.bot import ABOUT_TEXT, START_TEXT, UNKNOWN_COMMAND_TEXT, command_reply
+        from bot.bot import ABOUT_TEXT, HELP_TEXT, MENU_TEXT, START_TEXT, UNKNOWN_COMMAND_TEXT, command_reply
 
         assert command_reply("/start") == START_TEXT
-        assert command_reply("/help") == START_TEXT
-        assert command_reply("/help@ChronoSopiBot now") == START_TEXT
+        assert command_reply("/menu") == MENU_TEXT
+        assert command_reply("/MENU") == MENU_TEXT
+        assert command_reply("/help") == HELP_TEXT
+        assert command_reply("/help@ChronoSopiBot now") == HELP_TEXT
         assert command_reply("/about") == ABOUT_TEXT
         assert command_reply("/foo") == UNKNOWN_COMMAND_TEXT
         assert command_reply("/startfoo") == UNKNOWN_COMMAND_TEXT
         assert command_reply("/") == UNKNOWN_COMMAND_TEXT
+        assert UNKNOWN_COMMAND_TEXT == "I do not know that command. Send /menu to see everything I can do."
+        assert HELP_TEXT.splitlines()[0] == "/menu shows everything I can do."
+
+
+class TestMenu:
+    """The list behind "/", /menu, the welcome and the texts Telegram shows."""
+
+    def test_the_list_is_the_ten_commands_in_the_order_of_the_menu(self):
+        from bot.bot import COMMANDS
+
+        assert [command for command, _ in COMMANDS] == [
+            "menu", "pending", "move", "cancel", "todo", "todos", "done", "timezone", "help", "about",
+        ]
+
+    def test_the_list_and_the_two_descriptions_keep_telegrams_limits(self):
+        import re
+
+        from bot.bot import BOT_DESCRIPTION, BOT_SHORT_DESCRIPTION, COMMANDS
+
+        def size(text):   # Telegram counts the way UTF-16 does: most emojis count as 2
+            return len(text.encode("utf-16-le")) // 2
+
+        assert 1 <= len(COMMANDS) <= 100
+        assert len({command for command, _ in COMMANDS}) == len(COMMANDS)
+        for command, text in COMMANDS:
+            assert re.fullmatch(r"[a-z0-9_]{1,32}", command), command
+            assert 1 <= size(text) <= 256, command
+        assert 1 <= size(BOT_DESCRIPTION) <= 512
+        assert 1 <= size(BOT_SHORT_DESCRIPTION) <= 120
+
+    def test_every_command_in_the_list_is_answered_by_the_bot(self):
+        from bot.bot import COMMANDS, UNKNOWN_COMMAND_TEXT, command_reply
+
+        for command, _ in COMMANDS:
+            assert command_reply(f"/{command}") != UNKNOWN_COMMAND_TEXT, command
+
+    def test_every_command_the_bot_answers_is_in_the_list_and_in_the_menu(self):
+        from bot.bot import COMMANDS, LIST_COMMANDS, MENU_TEXT, TODO_COMMANDS, UNKNOWN_COMMAND_TEXT, command_reply
+
+        listed = {f"/{command}" for command, _ in COMMANDS}
+        answered = set(LIST_COMMANDS) | set(TODO_COMMANDS) | {"/menu", "/help", "/about", "/start"}
+        assert answered - {"/start"} == listed
+        for command in listed - {"/menu"}:
+            assert command in MENU_TEXT, command
+        # and nothing else is known: a made-up command gets the "unknown" answer
+        for command in ["/foo", "/remind", "/list", "/delete", "/settings"]:
+            assert command_reply(command) == UNKNOWN_COMMAND_TEXT, command
+
+    def test_every_example_line_in_the_menu_and_the_welcome_sets_a_reminder(self):
+        from bot.bot import MENU_TEXT, START_TEXT
+
+        examples = [line[2:] for text in (MENU_TEXT, START_TEXT) for line in text.splitlines() if line.startswith("• ")]
+        assert len(examples) == 6
+        for line in examples:
+            plan = plan_reminder(line, TZ, NOW)
+            assert plan.kind == "set", (line, plan.reply)
+
+    def test_every_command_line_in_the_menu_and_the_welcome_is_a_real_command_with_its_example(self):
+        from bot.bot import MENU_TEXT, START_TEXT, UNKNOWN_COMMAND_TEXT, alone_reply, command_reply, split_command
+
+        lines = [line for text in (MENU_TEXT, START_TEXT) for line in text.splitlines() if line.startswith("/")]
+        assert len(lines) >= 11
+        for line in lines:
+            command, _ = split_command(line)
+            assert command_reply(command) != UNKNOWN_COMMAND_TEXT, line
+        # the examples with something after the command are the ones the usage texts name
+        assert "/todo buy a notebook" in MENU_TEXT and "/todo buy a notebook" in alone_reply("/todo")
+        assert "/move 2 to 6pm" in MENU_TEXT and "/move 2 to 6pm" in alone_reply("/move")
+        assert "/cancel 2" in MENU_TEXT and "/cancel 2" in alone_reply("/cancel")
+        assert "/done 2" in MENU_TEXT and "/done 2" in alone_reply("/done")
+
+    def test_a_command_that_needs_something_after_it_says_how_when_it_comes_alone(self):
+        from bot.bot import alone_reply
+
+        for command in ["/cancel", "/move", "/todo", "/done"]:
+            assert alone_reply(command).startswith(f"Send {command}"), command
+        for command in ["/pending", "/todos", "/timezone", "/menu", "/help", "/about", "/start", "/foo", ""]:
+            assert alone_reply(command) is None, command
+
+    def test_the_texts_fit_in_one_telegram_message_and_are_plain_text(self):
+        from bot.bot import HELP_TEXT, MENU_TEXT, START_TEXT
+
+        for text in (MENU_TEXT, START_TEXT, HELP_TEXT):
+            assert len(text.encode("utf-16-le")) // 2 < 4096
+            assert not text.endswith("\n") and "\n\n\n" not in text
+        assert MENU_TEXT.splitlines()[0] == "🌸 chronobot menu"
+        assert START_TEXT.splitlines()[0] == "🌸 Hi, I'm chronobot!"
+        assert MENU_TEXT.splitlines()[-1] == START_TEXT.splitlines()[-1] == "If a time is unclear, I ask. I never guess ☕"
