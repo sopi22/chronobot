@@ -989,6 +989,26 @@ class TestFindAndMove:
         store.assert_awaited_once()
         assert reply.endswith("(It had just gone off at the old time. It is set again for the new one.)")
 
+    def test_move_on_a_repeating_reminder_changes_the_series_and_takes_out_the_old_one(self, client):
+        from datetime import timezone
+
+        import reminders
+
+        series = reminders.Reminder(
+            999, "take medicine", datetime(2027, 6, 3, 12, 0, tzinfo=timezone.utc), message_id=7, raw="raw",
+            repeat="d", clock="20:00", zone="Asia/Manila",
+        )
+        reply, store, cancel = self._send(client, "/move 1 to 9pm", [series])
+        new = store.await_args.args[0]
+        assert (new.description, new.repeat, new.clock, new.zone, new.message_id) == ("take medicine", "d", "21:00", "Asia/Manila", 7)
+        cancel.assert_awaited_once_with(series)
+        assert reply.startswith("Moved: 'take medicine' is now every day at 21:00 (Asia/Manila).")
+        # its day cannot be moved: nothing is stored or taken out
+        reply, store, cancel = self._send(client, "/move 1 Friday", [series])
+        assert "Number 1 repeats (every day)" in reply
+        store.assert_not_awaited()
+        cancel.assert_not_awaited()
+
     def test_move_with_no_reminders(self, client):
         from bot.bot import NO_REMINDERS_TEXT
 

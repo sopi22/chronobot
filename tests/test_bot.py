@@ -910,6 +910,16 @@ class TestFindAndMove:
         plan = self._move(4, new_time)
         assert plan.kind == "refuse" and plan.fire_at_utc is None and part in plan.reply
 
+    @pytest.mark.parametrize("new_time", ["9am", "to 0930", "today 9am"])
+    def test_a_move_to_a_time_that_has_passed_today_moves_nothing(self, new_time):
+        from bot.bot import move_request, plan_move
+
+        # Monday 10:00 now; the reminder is for today 18:00. 09:00 today is gone.
+        today_6pm = datetime(2026, 12, 14, 18, 0, tzinfo=ZoneInfo(TZ))
+        plan = plan_move(1, today_6pm, "call mom", None, move_request(f"1 {new_time}")[1], TZ, NOW)
+        assert (plan.kind, plan.fire_at_utc) == ("refuse", None)
+        assert plan.reply == "❌ That time has already passed. Send a later date or time."
+
     def test_a_repeating_reminder_can_change_its_clock_time_only(self):
         plan = self._move(3, "9pm")
         assert (plan.kind, plan.repeat, _local(plan)) == ("set", ("d", 21, 0, TZ), "2026-12-14 21:00")
