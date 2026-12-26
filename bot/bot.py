@@ -80,6 +80,7 @@ _keep_secrets_out_of_logs()
 
 ABOUT_TEXT = (
     "chronobot -- a Telegram bot that never guesses your time.\n\n"
+    "/help shows what I can read and every command.\n\n"
     "Built by Jhoana Sophia Munar.\n"
     "License: MIT.\n"
     "Inspired by Etar (github.com/Etar-Group/Etar-Calendar) for UX ideas only -- "
