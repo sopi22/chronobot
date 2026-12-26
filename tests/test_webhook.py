@@ -39,6 +39,18 @@ def same_time():
         yield texts_at
 
 
+@pytest.fixture(autouse=True)
+def no_waiting(monkeypatch):
+    """The pause before a second try of a failed answer is not waited out in tests."""
+    pauses = []
+
+    async def pause(seconds):
+        pauses.append(seconds)
+
+    monkeypatch.setattr("api.index.asyncio.sleep", pause)
+    return pauses
+
+
 @pytest.fixture
 def client():
     app.config.update(TESTING=True)
@@ -899,3 +911,159 @@ class TestSeveralReminders:
             "I could not save all of them just now. Saved: 'call mom'. Not saved: 'call dad', 'call sis'. "
             "Please send only those again in a minute."
         )
+
+
+class TestSecondTryForAFailedAnswer:
+    """One send to Telegram timed out in the live test and the user got
+    silence. Now a failed answer is tried once more, and if nothing was
+    saved Telegram is asked to send the message again."""
+
+    @staticmethod
+    def _failure(kind="connect"):
+        import httpx
+        from telegram.error import NetworkError, TimedOut
+
+        error = {"connect": TimedOut, "read": TimedOut, "refused connection": NetworkError, "pool": TimedOut}[kind]("failed")
+        error.__cause__ = {
+            "connect": httpx.ConnectTimeout, "read": httpx.ReadTimeout,
+            "refused connection": httpx.ConnectError, "pool": httpx.PoolTimeout,
+        }[kind]("failed")
+        return error
+
+    @staticmethod
+    def _fresh(text):
+        import time
+
+        update = _update(text)
+        update["message"]["date"] = int(time.time())
+        return update
+
+    def _post(self, client, text, send_results, age_seconds=0, **storage):
+        import time
+
+        update = self._fresh(text)
+        update["message"]["date"] = int(time.time()) - age_seconds
+        patches = {name: patch(f"api.index.reminders.{name}", new_callable=AsyncMock, **kw) for name, kw in storage.items()}
+        with patch("api.index.Bot.send_message", new_callable=AsyncMock, side_effect=send_results) as send:
+            for p in patches.values():
+                p.start()
+            try:
+                resp = _post_update(client, update)
+            finally:
+                for p in patches.values():
+                    p.stop()
+        return resp, send
+
+    def test_the_first_send_fails_and_the_second_one_brings_the_answer(self, client, no_waiting):
+        resp, send = self._post(client, "call mom at 5", [self._failure("connect"), None])
+        assert resp.status_code == 200
+        assert send.await_count == 2
+        assert send.await_args_list[0].args == send.await_args_list[1].args   # the same answer
+        assert "could be 05:00 or 17:00" in send.await_args.args[-1]
+        assert no_waiting == [1.0]
+
+    @pytest.mark.parametrize("kind", ["connect", "refused connection", "pool"])
+    def test_both_fail_and_nothing_was_saved_telegram_is_asked_to_send_it_again(self, client, kind):
+        resp, send = self._post(client, "call mom at 5", [self._failure(kind), self._failure(kind)])
+        assert resp.status_code == 503
+        assert send.await_count == 2
+
+    def test_both_fail_after_a_reminder_was_saved_it_is_not_asked_again(self, client):
+        with patch("api.index.reminders.store_reminder", new_callable=AsyncMock) as store:
+            resp, send = self._post(client, "call mom tomorrow at 5pm", [self._failure(), self._failure()])
+        assert resp.status_code == 200
+        store.assert_awaited_once()
+        assert send.await_count == 2
+
+    def test_a_time_out_while_waiting_for_the_reply_may_have_arrived_so_it_is_not_asked_again(self, client):
+        resp, send = self._post(client, "call mom at 5", [self._failure("read"), self._failure("read")])
+        assert resp.status_code == 200
+        assert send.await_count == 2
+        resp, _ = self._post(client, "call mom at 5", [self._failure("connect"), self._failure("read")])
+        assert resp.status_code == 200
+
+    @pytest.mark.parametrize("error_name", ["Forbidden", "BadRequest"])
+    def test_a_blocked_bot_or_a_missing_chat_is_tried_once_and_not_asked_again(self, client, error_name):
+        import telegram.error
+
+        resp, send = self._post(client, "call mom at 5", [getattr(telegram.error, error_name)("no")])
+        assert resp.status_code == 200
+        assert send.await_count == 1
+
+    def test_too_many_requests_waits_as_long_as_telegram_says_when_it_is_short(self, client, no_waiting):
+        from telegram.error import RetryAfter
+
+        resp, send = self._post(client, "call mom at 5", [RetryAfter(2), None])
+        assert (resp.status_code, send.await_count, no_waiting) == (200, 2, [2.0])
+
+    def test_too_many_requests_with_a_long_wait_is_left_to_telegram(self, client, no_waiting):
+        from telegram.error import RetryAfter
+
+        resp, send = self._post(client, "call mom at 5", [RetryAfter(30)])
+        assert (resp.status_code, send.await_count, no_waiting) == (503, 1, [])
+
+    def test_an_old_message_is_not_asked_again_so_it_cannot_come_back_without_end(self, client):
+        resp, _ = self._post(client, "call mom at 5", [self._failure(), self._failure()], age_seconds=11 * 60)
+        assert resp.status_code == 200
+        resp, _ = self._post(client, "call mom at 5", [self._failure(), self._failure()], age_seconds=9 * 60)
+        assert resp.status_code == 503
+
+    def test_a_command_with_nothing_saved_is_asked_again(self, client):
+        for text in ["/help", "/pending", "/timezone", "/timezone xyzzy"]:
+            resp, _ = self._post(
+                client, text, [self._failure(), self._failure()], list_reminders={"return_value": []},
+            )
+            assert resp.status_code == 503, text
+
+    def test_a_cancel_or_a_new_zone_that_was_done_is_not_asked_again(self, client):
+        stored = TestPendingAndCancel._stored("call mom")
+        resp, _ = self._post(
+            client, "/cancel 1", [self._failure(), self._failure()],
+            list_reminders={"return_value": stored}, cancel_reminder={"return_value": True},
+        )
+        assert resp.status_code == 200
+        resp, _ = self._post(client, "/timezone Oslo", [self._failure(), self._failure()], set_zone={})
+        assert resp.status_code == 200
+        # a /cancel that removed nothing may come again
+        resp, _ = self._post(
+            client, "/cancel 9", [self._failure(), self._failure()], list_reminders={"return_value": stored},
+        )
+        assert resp.status_code == 503
+
+    def test_half_of_several_reminders_saved_is_not_asked_again(self, client):
+        import httpx
+
+        with patch("api.index.reminders.store_reminder", new_callable=AsyncMock, side_effect=[None, httpx.ConnectTimeout("slow")]):
+            resp, _ = self._post(
+                client, "call mom 2028-06-02 at 5pm\ncall dad 2028-06-02 at 6pm", [self._failure(), self._failure()]
+            )
+        assert resp.status_code == 200
+
+    def test_the_message_that_comes_again_is_answered_as_if_it_were_new(self, client):
+        # The only storage call before the answer reads the time zone. It
+        # marks nothing as seen, so the same message is simply read again.
+        update = self._fresh("call mom at 5")
+        with patch("api.index.Bot.send_message", new_callable=AsyncMock, side_effect=[self._failure(), self._failure(), None]) as send:
+            first = _post_update(client, update)
+            again = _post_update(client, update)
+        assert (first.status_code, again.status_code) == (503, 200)
+        assert "could be 05:00 or 17:00" in send.await_args.args[-1]
+
+    def test_the_log_lines_name_the_error_and_hold_no_text_of_the_message(self, client, caplog):
+        import logging
+
+        caplog.set_level(logging.DEBUG)
+        self._post(client, "secret plan with Marisol at 5", [self._failure(), self._failure()])
+        assert "TimedOut after ConnectTimeout" in caplog.text
+        assert "asking Telegram to send the message again" in caplog.text
+        assert "Marisol" not in caplog.text and "secret plan" not in caplog.text
+        assert "fake-token" not in caplog.text
+
+    def test_a_button_tap_is_never_asked_again(self, client):
+        with (
+            patch("api.index.Bot.edit_message_text", new_callable=AsyncMock, side_effect=self._failure()),
+            patch("api.index.Bot.answer_callback_query", new_callable=AsyncMock, side_effect=self._failure()),
+            patch("api.index.reminders.store_reminder", new_callable=AsyncMock),
+        ):
+            resp = _post_update(client, TestButtons._tap("snooze:1798333200"))
+        assert resp.status_code == 200

@@ -120,6 +120,12 @@ CPU could be the real first limit, but I need the dashboard numbers to know.
   next check tries again, for up to one hour after its time. After that it
   is given up and written to the log. It is not put back when the user has
   blocked the bot or the chat is gone.
+- **An answer fails to send.** It is tried once more after one second. If
+  both tries never reached Telegram and nothing was saved for the message,
+  the bot answers Telegram with an error, and Telegram delivers the message
+  again (for messages up to 10 minutes old). A message that comes again
+  costs one more Vercel call and the same Redis commands as the first time.
+  The function may run 30 seconds (`vercel.json`), enough for two tries.
 - **A reminder can come twice.** A time out can mean Telegram did get the
   message. Then the retry sends it again.
 - **One broken entry in Redis** no longer stops the others. It is dropped and
