@@ -205,7 +205,7 @@ Made with Python 3.12, [python-telegram-bot](https://github.com/python-telegram-
 ## Run it on your computer
 
 ```bash
-git clone https://github.com/sopi22/chronobot.git
+git clone https://gitlab.com/sopi22/chronobot.git
 cd chronobot
 python3 -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
