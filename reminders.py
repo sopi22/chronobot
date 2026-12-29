@@ -50,6 +50,11 @@ _GONE_AFTER = timedelta(hours=2)
 _HTTP_TIMEOUT = httpx.Timeout(5.0)
 _HTTP_LIMITS = httpx.Limits(max_connections=20)
 _MAX_PER_CHECK = 200
+# After these failures Redis certainly did not run the command: the request
+# never left, or Redis answered with an error. After any other failure (a
+# read timeout, a broken connection) it may have run it, and only the
+# answer was lost.
+_NOT_DONE = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, RuntimeError)
 
 
 _ZONE_KEY = "chronobot:tz:{}"   # the time zone a chat chose with /timezone
@@ -328,6 +333,30 @@ async def _save_next_times(
     return [raw for raw in await asyncio.gather(*(save(raw) for raw in raw_members)) if raw is not None]
 
 
+async def _put_back(client: httpx.AsyncClient, url: str, token: str, raw_members: list[str]) -> None:
+    """Store again the entries whose removal may have happened although its
+    answer was lost. Each goes back with its own time: if it was still in
+    storage that changes nothing, and if it was gone the next check sends
+    it, one minute late."""
+    async def put(raw: str) -> bool:
+        try:
+            score = _read(raw).fire_at_utc.timestamp()
+        except (ValueError, KeyError, TypeError):
+            return True  # not a reminder: it could never be sent, so nothing is lost
+        try:
+            await _redis_command(client, url, token, "ZADD", _KEY, score, raw)
+        except (httpx.HTTPError, RuntimeError):
+            return False
+        return True
+
+    not_stored = (await asyncio.gather(*(put(raw) for raw in raw_members))).count(False)
+    if not_stored:
+        logger.error(
+            "%d due reminders could not be removed and could not be stored again. "
+            "Those that Redis did remove are lost", not_stored,
+        )
+
+
 async def pop_due_reminders(
     *, now_utc: datetime | None = None, limit: int = _MAX_PER_CHECK
 ) -> list[Reminder]:
@@ -336,8 +365,10 @@ async def pop_due_reminders(
     so a retried/overlapping check-reminders call can't double-send it.
     A reminder only counts as ours if ZREM actually removed it (returns 1);
     if an overlapping call removed it first, that call sends it instead.
-    The ZREM calls go out at the same time, not one after another, so 200
-    due reminders cost about one round trip instead of 200. Upstash counts
+    A ZREM whose answer is lost may have removed the reminder with nobody
+    told to send it, so that entry is stored again for the next check.
+    The ZREM calls go out 20 at a time (_HTTP_LIMITS), not one after
+    another, so 200 due reminders take 10 round trips, not 200. Upstash counts
     one command per ZREM either way (a Lua script would be counted per
     call inside it too, and costs more when only one reminder is due)."""
     url, token = _rest_config()
@@ -358,12 +389,15 @@ async def pop_due_reminders(
             *(_redis_command(client, url, token, "ZREM", _KEY, raw) for raw in raw_members),
             return_exceptions=True,
         )
+        unsure = [raw for raw, r in zip(raw_members, removed) if isinstance(r, BaseException) and not isinstance(r, _NOT_DONE)]
+        if unsure:
+            await _put_back(client, url, token, unsure)
     failed = [r for r in removed if isinstance(r, BaseException)]
     if failed and len(failed) == len(removed):
-        raise failed[0]  # storage is down: nothing was taken, say so to the caller
+        raise failed[0]  # storage is down: nothing can be sent now, say so to the caller
     if failed:
-        # Those stay in storage for the next check. The ones that WERE
-        # removed must still be sent now.
+        # Those are in storage for the next check: never removed, or stored
+        # again above. The ones that WERE removed must still be sent now.
         logger.warning("%d of %d due reminders could not be taken out of storage: %r", len(failed), len(removed), failed[0])
     due: list[Reminder] = []
     for raw, was_removed in zip(raw_members, removed):

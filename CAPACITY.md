@@ -118,8 +118,8 @@ CPU could be the real first limit, but I need the dashboard numbers to know.
 ## What I changed (still free)
 
 - One check now handles up to **200** reminders instead of 10.
-- The `ZREM` calls go out at the same time, so 200 reminders cost about one
-  round trip instead of 200. Still one `ZREM` each, so a reminder is still
+- The `ZREM` calls go out 20 at a time, so 200 reminders take 10 round trips
+  instead of 200. Still one `ZREM` each, so a reminder is still
   "popped, not peeked" and two checks at once can never send it twice. The
   saved format in `chronobot:reminders` did not change.
 - Reminders are sent **25 at a time, with a 1 second pause** between groups.
@@ -176,9 +176,9 @@ decide later if I need any of this. I signed up for nothing.
 
 ## Repeating reminders ("every Monday")
 
-Not built yet. It would need a new kind of saved reminder that keeps the
-rule (weekday, time, time zone) instead of one moment. After each one goes
-off, the check would work out the next date with `chrono_engine/dst.py` and
-save it again, so 09:00 stays 09:00 across daylight saving. That costs one
-more Redis command each time it fires, and a way to stop it (for example a
-`/stop` command).
+Built in v1.3.0. A repeating reminder is saved with its rule (weekday or
+day of the month, time, time zone) next to the moment it goes off. Each
+time it goes off, the check works out the next date with
+`chrono_engine/dst.py` and saves it before this one is taken out, so 09:00
+stays 09:00 across daylight saving. That costs two more Redis commands each
+time (see the table above). `/cancel` stops the series.
