@@ -25,6 +25,8 @@ def _fake_redis(members, zrem_results):
             return next(zrem)
         if args[0] == "ZREM" and args[1].startswith("chronobot:u:"):
             return 1  # tidying a chat's own list
+        if args[0] == "ZADD" and args[1] == "chronobot:reminders":
+            return 0  # a removal with no answer: the entry is stored again
         raise AssertionError(args)
 
     return command, calls
@@ -148,6 +150,24 @@ def test_storage_down_for_every_removal_is_still_an_error():
         _run()
 
 
+def test_a_removal_that_redis_refused_is_not_stored_again():
+    import httpx
+
+    members = [_member(1, "first"), _member(2, "second")]
+    command, calls = _fake_redis(members, [1, RuntimeError("Redis error: busy")])
+
+    async def refusing(client, url, token, *args):
+        result = await command(client, url, token, *args)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    with patch("reminders._redis_command", new=refusing):
+        due = _run()
+    assert [r.chat_id for r in due] == [1]
+    assert not [c for c in calls if c[0] == "ZADD"]
+
+
 # ---- /pending and /cancel: a small Redis in memory, so the two lists can be
 # checked together (save, list, cancel, go off).
 
@@ -157,6 +177,7 @@ class _MemoryRedis:
         self.values = {}
         self.calls = []
         self.fail = None    # a function(args) -> True to make that call fail
+        self.lose_answer = None   # a function(args) -> True: Redis does it, but the answer never arrives
 
     async def command(self, client, url, token, *args):
         import httpx
@@ -173,7 +194,10 @@ class _MemoryRedis:
                 members[member] = score
             return new
         if name == "ZREM":
-            return 1 if members.pop(args[2], None) is not None else 0
+            removed = 1 if members.pop(args[2], None) is not None else 0
+            if self.lose_answer and self.lose_answer(args):
+                raise httpx.ReadTimeout("slow")
+            return removed
         if name == "ZRANGE":
             return [m for m, _ in sorted(members.items(), key=lambda item: (item[1], item[0]))]
         if name == "ZRANGEBYSCORE":
@@ -256,6 +280,68 @@ def test_cancelling_a_reminder_that_just_went_off_says_so():
     tea = _do(redis, reminders.list_reminders(1, now_utc=NOW))[0]
     assert len(_do(redis, reminders.pop_due_reminders(now_utc=_at(5, 1)))) == 1
     assert _do(redis, reminders.cancel_reminder(tea)) is False
+
+
+def _shared_removal_of(text):
+    return lambda args: args[0] == "ZREM" and args[1] == "chronobot:reminders" and text in args[2]
+
+
+def test_a_removal_whose_answer_is_lost_does_not_lose_the_reminder():
+    # Redis removed "tea", but the answer timed out. Nobody was told to send
+    # it and it was out of storage: it used to be lost without an error.
+    redis = _MemoryRedis()
+    _save(redis, 1, "tea", _at(5), 11)
+    _save(redis, 2, "call mom", _at(5), 12)
+    redis.lose_answer = _shared_removal_of("tea")
+    first = _do(redis, reminders.pop_due_reminders(now_utc=_at(5, 1)))
+    assert [r.description for r in first] == ["call mom"]
+    redis.lose_answer = None
+    second = _do(redis, reminders.pop_due_reminders(now_utc=_at(5, 2)))
+    assert [(r.chat_id, r.description, r.fire_at_utc) for r in second] == [(1, "tea", _at(5))]
+    assert _do(redis, reminders.pop_due_reminders(now_utc=_at(5, 3))) == []   # once, not twice
+    assert _listed(redis, 1, now=_at(5, 3)) == []
+
+
+def test_a_removal_that_never_reached_redis_still_sends_the_reminder_once():
+    redis = _MemoryRedis()
+    _save(redis, 1, "tea", _at(5), 11)
+    _save(redis, 2, "call mom", _at(5), 12)
+    redis.fail = _shared_removal_of("tea")
+    assert [r.description for r in _do(redis, reminders.pop_due_reminders(now_utc=_at(5, 1)))] == ["call mom"]
+    assert len(redis.sets["chronobot:reminders"]) == 1
+    redis.fail = None
+    assert [r.description for r in _do(redis, reminders.pop_due_reminders(now_utc=_at(5, 2)))] == ["tea"]
+    assert _do(redis, reminders.pop_due_reminders(now_utc=_at(5, 3))) == []
+
+
+def test_a_repeating_reminder_whose_removal_answer_is_lost_comes_once_and_goes_on():
+    import httpx
+    import pytest
+
+    redis = _MemoryRedis()
+    _daily(redis)
+    due_at = min(redis.sets["chronobot:reminders"].values())
+    just_after = datetime.fromtimestamp(due_at + 60, timezone.utc)
+    redis.lose_answer = lambda args: args[0] == "ZREM" and args[1] == "chronobot:reminders"
+    with pytest.raises(httpx.ReadTimeout):   # the only removal failed: the check reports it
+        _do(redis, reminders.pop_due_reminders(now_utc=just_after))
+    redis.lose_answer = None
+    again = _do(redis, reminders.pop_due_reminders(now_utc=datetime.fromtimestamp(due_at + 120, timezone.utc)))
+    assert [r.description for r in again] == ["take medicine"]
+    left = sorted(redis.sets["chronobot:reminders"].values())
+    assert len(left) == 1 and left[0] > due_at + 120   # only the next day's is stored
+
+
+def test_when_storing_again_fails_too_the_log_says_a_reminder_may_be_lost(caplog):
+    redis = _MemoryRedis()
+    _save(redis, 1, "tea", _at(5), 11)
+    _save(redis, 2, "call mom", _at(5), 12)
+    redis.lose_answer = _shared_removal_of("tea")
+    redis.fail = lambda args: args[0] == "ZADD"
+    with caplog.at_level("ERROR", logger="reminders"):
+        due = _do(redis, reminders.pop_due_reminders(now_utc=_at(5, 1)))
+    assert [r.description for r in due] == ["call mom"]
+    assert "1 due reminders could not be removed and could not be stored again" in caplog.text
 
 
 def test_a_reminder_that_went_off_leaves_the_list():
