@@ -202,6 +202,8 @@ could still be 9 in the evening, but `0900` is always 24-hour time.
 
 Made with Python 3.12, [python-telegram-bot](https://github.com/python-telegram-bot/python-telegram-bot) 21.6, Flask, httpx and tzdata.
 
+Four notes on how the harder parts work, and the faults behind them, are in [docs/notes/](docs/notes/).
+
 ## Run it on your computer
 
 ```bash
