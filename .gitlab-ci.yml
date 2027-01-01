@@ -1,0 +1,17 @@
+pytest:
+  image: python:3.12-slim
+  interruptible: true
+  timeout: 10 minutes
+  cache:
+    key:
+      files: [requirements.txt, requirements-dev.txt]
+    paths: [.cache/pip]
+  variables:
+    PIP_CACHE_DIR: $CI_PROJECT_DIR/.cache/pip
+  script:
+    - pip install -r requirements-dev.txt
+    - pytest
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "main"
+      changes: ["**/*.py", "tests/**/*", "requirements*.txt", ".gitlab-ci.yml"]
